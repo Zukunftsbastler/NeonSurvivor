@@ -1,22 +1,17 @@
 /**
- * Vorgerendertes Leuchten.
+ * Vorgerendertes Leuchten mit LRU-Cache und Größen-Deckel.
  *
- * Der Prototyp setzte `ctx.shadowBlur` für JEDES Objekt in JEDEM Frame.
- * Canvas-2D-Schatten sind auf mobilen GPUs mit Abstand die teuerste Operation
- * und erzwingen je Aufruf einen eigenen Rendering-Durchgang; bei ein paar
- * hundert Objekten war das der limitierende Faktor.
- *
- * Statt dessen wird der Halo einmal je (Farbe, Radius) in ein Offscreen-Canvas
- * gezeichnet und danach nur noch geblittet. Nebeneffekt: Das Leuchten ist
- * gestaltbar — harter Kern, weicher Abfall — statt gleichförmigem Matsch.
+ * Große Zonen-Halos (z. B. 190 px Schleppnetz-Nova) skalieren ein kompaktes
+ * 48-px-Sprite statt riesige Offscreen-Canvases anzulegen. Bei vollem Cache
+ * wird nur der älteste Eintrag verdrängt statt alles auf einmal zu leeren.
  */
 
 const cache = new Map();
 const MAX_ENTRIES = 160;
+const MAX_SPRITE_RADIUS = 48;
 
-/** Auf 2-px-Stufen gerundet, damit der Cache nicht je Pixelwert wächst. */
 function quantize(radius) {
-  return Math.max(2, Math.round(radius / 2) * 2);
+  return Math.max(2, Math.min(MAX_SPRITE_RADIUS, Math.round(radius / 2) * 2));
 }
 
 export function getGlow(color, radius) {
@@ -24,7 +19,12 @@ export function getGlow(color, radius) {
   const key = `${color}|${r}`;
 
   const hit = cache.get(key);
-  if (hit) return hit;
+  if (hit) {
+    // LRU auffrischen.
+    cache.delete(key);
+    cache.set(key, hit);
+    return hit;
+  }
 
   const size = r * 4;
   const sprite = document.createElement('canvas');
@@ -43,24 +43,31 @@ export function getGlow(color, radius) {
   g.fillStyle = grad;
   g.fillRect(0, 0, size, size);
 
-  if (cache.size > MAX_ENTRIES) cache.clear();
+  if (cache.size >= MAX_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
   cache.set(key, sprite);
   return sprite;
 }
 
-/** Zeichnet den Halo mittig um (x, y). */
+/** Zeichnet den Halo mittig um (x, y). Skaliert weich für sehr große Radien. */
 export function drawGlow(ctx, color, radius, x, y, alpha = 1) {
   const sprite = getGlow(color, radius);
-  const half = sprite.width / 2;
+  const scaled = radius > MAX_SPRITE_RADIUS;
+  const drawSize = scaled ? radius * 4 : sprite.width;
+  const half = drawSize / 2;
 
   if (alpha !== 1) {
     const prev = ctx.globalAlpha;
     ctx.globalAlpha = prev * alpha;
-    ctx.drawImage(sprite, x - half, y - half);
+    if (scaled) ctx.drawImage(sprite, x - half, y - half, drawSize, drawSize);
+    else ctx.drawImage(sprite, x - half, y - half);
     ctx.globalAlpha = prev;
     return;
   }
-  ctx.drawImage(sprite, x - half, y - half);
+  if (scaled) ctx.drawImage(sprite, x - half, y - half, drawSize, drawSize);
+  else ctx.drawImage(sprite, x - half, y - half);
 }
 
 export function hexToRgba(hex, alpha) {

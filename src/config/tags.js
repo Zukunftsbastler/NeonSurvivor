@@ -57,6 +57,15 @@ export const FERNBEREICH_DISTANCE = 400;
 export const NAHBEREICH_DISTANCE = 150;
 
 /**
+ * Auf schmalen Smartphones (375 px) wäre 400 px horizontal kaum erreichbar.
+ * Skaliert die Fernbereichs-Schwelle sanft mit dem kleineren Bildschirmmaß.
+ */
+export function fernbereichDistance(w, h) {
+  const minDim = Math.min(w || 800, h || 800);
+  return Math.min(FERNBEREICH_DISTANCE, Math.max(220, minDim * 0.65));
+}
+
+/**
  * Obergrenze der Gesamtverstärkung.
  *
  * Marken multiplizieren sich untereinander — und das ist ausdrücklich das

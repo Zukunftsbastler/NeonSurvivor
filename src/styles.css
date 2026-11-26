@@ -56,6 +56,17 @@ body {
   user-select: none;
 }
 
+body.is-colorblind {
+  --screen: #02070d;
+  --grid: #0d2638;
+  --system: #4de8ff;
+  --contact: #ffd166;
+  --salvage: #e8faff;
+  --alarm: #ff4d94;
+  --chrome: #739bb5;
+  --hairline: rgba(77, 232, 255, 0.28);
+}
+
 canvas {
   display: block;
   position: fixed;
@@ -74,8 +85,36 @@ canvas {
   pointer-events: none;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  justify-content: flex-start;
+  gap: 0.45rem;
   padding: var(--pad-top) var(--pad-right) var(--pad-bottom) var(--pad-left);
+}
+
+#bossBarWrap {
+  align-self: center;
+  width: min(24rem, 78%);
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  text-align: center;
+}
+
+.boss-name {
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--alarm);
+}
+
+.bar-boss {
+  height: 0.45rem;
+  border-color: rgba(255, 59, 48, 0.55);
+}
+
+#bossFill {
+  background: var(--alarm);
+  width: 100%;
 }
 
 #hud {
@@ -238,6 +277,11 @@ canvas {
   color: var(--salvage);
 }
 
+.system-chip.is-spent {
+  opacity: 0.4;
+  text-decoration: line-through;
+}
+
 .pact-chip {
   border-color: rgba(255, 176, 0, 0.45);
   color: var(--contact);
@@ -271,6 +315,11 @@ canvas {
   cursor: pointer;
   transition: transform 0.08s ease-out;
   touch-action: manipulation;
+}
+
+body.is-left-handed #dashBtn {
+  right: auto;
+  left: calc(var(--pad-left) + 0.75rem);
 }
 
 #dashBtn:active {
@@ -337,6 +386,117 @@ canvas {
 
 .overlay--top {
   z-index: 50;
+}
+
+/* Durchscheinender Startbildschirm, damit der lebende Radarschirm sichtbar bleibt. */
+.overlay--start {
+  background: rgba(1, 5, 4, 0.74);
+  justify-content: flex-start;
+  padding-top: calc(var(--pad-top) + 1.2rem);
+}
+
+/* --- Fahrzeugauswahl ---------------------------------------------------- */
+
+.ship-picker {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr));
+  gap: 0.45rem;
+  width: min(36rem, 100%);
+}
+
+.ship-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.18rem;
+  padding: 0.55rem 0.65rem;
+  text-align: left;
+  font-family: var(--font);
+  background: rgba(2, 12, 10, 0.85);
+  border: 1px solid var(--hairline);
+  color: var(--salvage);
+  cursor: pointer;
+  transition: border-color 0.12s ease-out, background 0.12s ease-out, transform 0.1s ease-out;
+}
+
+.ship-card.is-selected {
+  border-color: var(--system);
+  background: rgba(61, 251, 135, 0.13);
+  box-shadow: 0 0 12px -4px var(--system);
+}
+
+.ship-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.4rem;
+}
+
+.ship-name {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--system);
+  letter-spacing: 0.05em;
+}
+
+.ship-role {
+  font-size: 0.52rem;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: var(--chrome);
+}
+
+.ship-summary {
+  font-size: 0.6rem;
+  line-height: 1.35;
+  color: var(--salvage);
+  opacity: 0.88;
+}
+
+.ship-best {
+  font-size: 0.55rem;
+  color: var(--contact);
+  letter-spacing: 0.06em;
+}
+
+.key-hint {
+  display: none;
+  font-size: 0.52rem;
+  padding: 0.05rem 0.28rem;
+  border: 1px solid var(--hairline);
+  color: var(--chrome);
+  margin-left: 0.25rem;
+  vertical-align: middle;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .key-hint {
+    display: inline-block;
+  }
+
+  .btn:not(:disabled):hover {
+    background: rgba(61, 251, 135, 0.22);
+  }
+
+  .btn--primary:not(:disabled):hover {
+    filter: brightness(1.12);
+    background: var(--system);
+  }
+
+  .pact-card:hover {
+    transform: translateY(-3px);
+    border-color: var(--contact);
+  }
+
+  .ship-card:hover {
+    border-color: var(--system);
+  }
+}
+
+.board-meta {
+  display: block;
+  font-size: 0.56rem;
+  color: var(--chrome);
+  letter-spacing: 0.04em;
 }
 
 .overlay h1,

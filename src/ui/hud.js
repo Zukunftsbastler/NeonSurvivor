@@ -1,13 +1,8 @@
 /**
  * HUD.
  *
- * Der Prototyp löste bei jedem Aufruf sieben `getElementById` auf und schrieb
- * bedingungslos in den DOM — und rief das nicht nur pro Frame auf, sondern
- * zusätzlich bei jedem Abschuss und jedem XP-Gewinn. Bei 40 Abschüssen pro
- * Sekunde waren das hunderte layoutrelevante Schreibvorgänge pro Frame.
- *
- * Jetzt: Referenzen einmal auflösen, nur bei tatsächlicher Änderung schreiben,
- * und das Ganze auf 10 Hz drosseln.
+ * Referenzen einmal auflösen, nur bei tatsächlicher Änderung schreiben,
+ * und auf 10 Hz drosseln — ohne erzwungene Layout-Reflows.
  */
 
 import { state } from '../core/state.js';
@@ -19,9 +14,11 @@ const UPDATE_INTERVAL_MS = 100;
 
 let el = null;
 let lastUpdate = 0;
+let lastXpPulse = 0;
 const shown = {
-  hp: -1, xp: -1, level: -1, score: -1, time: -1,
+  hp: -1, hpText: '', xp: -1, level: -1, score: -1, time: -1,
   dash: null, rerolls: -1, pacts: -1, weapons: '', systems: '',
+  bossId: null, bossPct: -1,
 };
 
 export function initHud() {
@@ -38,6 +35,9 @@ export function initHud() {
     pacts: document.getElementById('pactStrip'),
     weapons: document.getElementById('weaponStrip'),
     systems: document.getElementById('systemStrip'),
+    bossWrap: document.getElementById('bossBarWrap'),
+    bossName: document.getElementById('bossName'),
+    bossFill: document.getElementById('bossFill'),
   };
 }
 
@@ -57,11 +57,15 @@ export function updateHud(force = false) {
   if (!p || !el) return;
 
   const hpPct = Math.max(0, Math.min(100, (p.hp / p.maxHp) * 100));
+  const hpText = `${Math.max(0, Math.round(p.hp))}/${Math.round(p.maxHp)}`;
   if (Math.abs(hpPct - shown.hp) > 0.4) {
     shown.hp = hpPct;
     el.hull.style.width = `${hpPct}%`;
     el.hull.classList.toggle('is-critical', hpPct < 35);
-    el.hullText.textContent = `${Math.max(0, Math.round(p.hp))}/${Math.round(p.maxHp)}`;
+  }
+  if (hpText !== shown.hpText) {
+    shown.hpText = hpText;
+    el.hullText.textContent = hpText;
   }
 
   const xpPct = Math.max(0, Math.min(100, (p.xp / p.xpToNext) * 100));
@@ -91,12 +95,11 @@ export function updateHud(force = false) {
   if (ready !== shown.dash) {
     shown.dash = ready;
     el.dashBtn.classList.toggle('is-cooling', !ready);
+    if (ready) el.dashRing.style.setProperty('--fill', '100%');
   }
   if (!ready) {
     const pct = Math.min(1, (clock.now - p.lastDashTime) / p.dashCooldown);
     el.dashRing.style.setProperty('--fill', `${pct * 100}%`);
-  } else {
-    el.dashRing.style.setProperty('--fill', '100%');
   }
 
   if (state.rerolls !== shown.rerolls) {
@@ -114,11 +117,11 @@ export function updateHud(force = false) {
       .join('');
   }
 
-  const sysSig = p.systems.map((s) => `${s.def.id}${s.level}`).join('|');
+  const sysSig = p.systems.map((s) => `${s.def.id}${s.level}${s.used ? 'u' : ''}`).join('|');
   if (sysSig !== shown.systems) {
     shown.systems = sysSig;
     el.systems.innerHTML = p.systems
-      .map((s) => `<span class="system-chip">${s.def.name} ${s.level}</span>`)
+      .map((s) => `<span class="system-chip${s.used ? ' is-spent' : ''}">${s.def.name} ${s.used ? '×' : s.level}</span>`)
       .join('');
   }
 
@@ -129,9 +132,27 @@ export function updateHud(force = false) {
       .map((w) => `<span class="weapon-chip"${w.tint ? ` style="--tint:${w.tint}"` : ''}>${w.name}</span>`)
       .join('');
   }
+
+  // Boss-Leiste.
+  const boss = state.boss && !state.boss.dead ? state.boss : null;
+  if (boss) {
+    if (shown.bossId !== boss) {
+      shown.bossId = boss;
+      el.bossName.textContent = boss.def.name;
+      el.bossWrap.classList.remove('hidden');
+    }
+    const pct = Math.max(0, Math.min(100, (boss.hp / boss.maxHp) * 100));
+    if (Math.abs(pct - shown.bossPct) > 0.4) {
+      shown.bossPct = pct;
+      el.bossFill.style.width = `${pct}%`;
+    }
+  } else if (shown.bossId !== null) {
+    shown.bossId = null;
+    shown.bossPct = -1;
+    el.bossWrap.classList.add('hidden');
+  }
 }
 
-/** Bildschirmmitte der Erfahrungsleiste — Ziel der XP-Funken. */
 export function getXpBarCentre() {
   const bar = el?.xp?.parentElement;
   if (!bar) return null;
@@ -140,21 +161,31 @@ export function getXpBarCentre() {
   return { x: r.left + r.width * 0.5, y: r.top + r.height * 0.5 };
 }
 
-/** Kurzes Aufleuchten, wenn ein Funke ankommt. */
+/** Kurzes Aufleuchten ohne synchronen Layout-Reflow (`offsetWidth`). */
 export function pulseXpBar() {
   const bar = el?.xp;
   if (!bar) return;
-  bar.classList.remove('is-pulsing');
-  // Reflow erzwingen, damit die Animation bei schneller Folge neu startet.
-  void bar.offsetWidth;
-  bar.classList.add('is-pulsing');
+  const now = performance.now();
+  if (now - lastXpPulse < 160) return;
+  lastXpPulse = now;
+
+  if (bar.animate) {
+    bar.animate(
+      [
+        { filter: 'brightness(2.5)', boxShadow: '0 0 8px 1px rgba(216, 255, 240, 0.9)' },
+        { filter: 'brightness(1)', boxShadow: '0 0 0 0 rgba(216, 255, 240, 0)' },
+      ],
+      { duration: 240, easing: 'ease-out' },
+    );
+  }
 }
 
 export function resetHudCache() {
-  // Muss mit zurückgesetzt werden: Die Drossel misst in Spielzeit, und die
-  // beginnt bei jeder Fahrt wieder bei null.
   lastUpdate = 0;
-  shown.hp = -1; shown.xp = -1; shown.level = -1; shown.score = -1;
-  shown.time = -1; shown.dash = null; shown.rerolls = -1;
+  lastXpPulse = 0;
+  shown.hp = -1; shown.hpText = ''; shown.xp = -1; shown.level = -1;
+  shown.score = -1; shown.time = -1; shown.dash = null; shown.rerolls = -1;
   shown.pacts = -1; shown.weapons = ''; shown.systems = '';
+  shown.bossId = null; shown.bossPct = -1;
+  el?.bossWrap?.classList.add('hidden');
 }

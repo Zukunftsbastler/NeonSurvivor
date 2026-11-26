@@ -2,17 +2,14 @@
  * Systemverwaltung.
  *
  * Führt die Hooks der eingebauten Systeme aus und stellt das `api`-Bündel
- * bereit, über das Systeme UND Kopplungen ihre Wirkungen auslösen. Alles läuft
- * über dieselben Aufrufe — deshalb hebt ein „+Druckwelle"-Verstärker
- * gleichermaßen die Wasserbombe, die Seemine und die Kopplung Kettenschlag.
+ * bereit, über das Systeme UND Kopplungen ihre Wirkungen auslösen.
  */
 
 import { world, compact } from '../core/world.js';
 import { clock } from '../core/clock.js';
 import { PALETTE } from '../config/theme.js';
 import { TAG } from '../config/tags.js';
-import { spawnZone } from '../entities/orb.js';
-import { Orb } from '../entities/orb.js';
+import { spawnZone, Orb } from '../entities/orb.js';
 import { Escort, Drone, Mine, Beacon } from '../entities/allies.js';
 import { spawnParticles, spawnLabel } from '../entities/fx.js';
 import { dealDamage, areaDamage, countNear, arcTo, registerDamageApi } from './damage.js';
@@ -22,14 +19,9 @@ import { sfxDetonate, sfxNova, sfxFreeze } from '../audio/sfx.js';
 import { vibrate } from '../core/settings.js';
 
 const neighbours = [];
+const MAX_OIL_PATCHES = 18;
+const MAX_BEACONS = 2;
 
-/**
- * Verstärkung, wenn die Druckwelle auf eine Ölspur trifft.
- *
- * Systemkette: Ölspur legt brennbaren Grund, Wasserbombe entzündet ihn. Die
- * Ölspur allein zersetzt langsam, die Bombe allein trifft einmal — zusammen
- * ergibt sich ein Feuerball, den keines der beiden Systeme hergibt.
- */
 function oilBonus(x, y, radius) {
   for (const z of world.zones) {
     if (z.dead || !z.flammable) continue;
@@ -39,13 +31,6 @@ function oilBonus(x, y, radius) {
   return 1;
 }
 
-/**
- * Zündet eigene Seeminen im Umkreis.
- *
- * Systemkette: Wasserbombe und Sturmflut lösen den ganzen gelegten Teppich
- * auf einmal aus. Zwei Systeme, die einzeln solide sind und zusammen etwas
- * ergeben, das keines von beiden kann.
- */
 function detonateMinesIn(x, y, radius) {
   const r2 = radius * radius;
   for (const m of world.mines) {
@@ -55,7 +40,6 @@ function detonateMinesIn(x, y, radius) {
   }
 }
 
-/** Fegt Gegnerprojektile aus einem Umkreis. */
 function clearEnemyShots(x, y, radius) {
   const r2 = radius * radius;
   for (const b of world.enemyBullets) {
@@ -66,13 +50,14 @@ function clearEnemyShots(x, y, radius) {
   }
 }
 
-/** Kurzlebige Sichtlinien für Überschlag und Suchscheinwerfer. */
 const arcs = [];
 let searchlightState = null;
+let dragFieldRadius = 0;
 
 export function resetLoadout() {
   arcs.length = 0;
   searchlightState = null;
+  dragFieldRadius = 0;
 }
 
 // --- Wirkungsbündel -------------------------------------------------------
@@ -110,7 +95,6 @@ export const api = {
     if (arcs.length > 24) arcs.shift();
   },
 
-  /** Vorübergehend schnellere Schlagzahl (Kopplung Steuerbordfeuer). */
   hasten(amount, durationMs) {
     const p = world.player;
     if (!p) return;
@@ -122,8 +106,11 @@ export const api = {
     world.orbs.push(new Orb(x, y, value));
   },
 
+  /** Prisenkommando: zeitlich begrenzter Overdrive für Geleitboote & Bordflieger. */
   mendEscorts() {
-    for (const e of world.escorts) e.intact = true;
+    const p = world.player;
+    if (!p) return;
+    p.escortBoostUntil = clock.now + 5000;
   },
 
   freeVolley() {
@@ -133,6 +120,7 @@ export const api = {
     if (p.signalCount % 10 !== 0) return;
     for (const w of p.weapons) w.lastShot = -Infinity;
     spawnLabel(p.x, p.y - 30, 'GRATISSALVE', PALETTE.salvage);
+    ring(p.x, p.y, 10, 62, PALETTE.salvage, 260, 2);
   },
 
   // --- von Systemen benutzt ---------------------------------------------
@@ -152,29 +140,17 @@ export const api = {
       spawnLabel(x, y - 34, 'ÖLBRAND', '#ffb000');
     }
 
-    // Systemkette: Die Druckwelle zündet alle scharfen Seeminen im Umkreis.
-    // Wer Minenleger UND Wasserbombe fährt, bekommt daraus eine Kettenreaktion,
-    // die keines der beiden Systeme allein hergibt.
     detonateMinesIn(x, y, radius);
     ring(x, y, 12, radius, PALETTE.contact, 480, 4);
     flash(PALETTE.contact, 0.12, 180);
     shake(hits > 0 ? 6 : 3);
 
-    // Ab Stufe 3 fegt die Druckwelle auch Gegnerprojektile weg. Genau die
-    // waren im Spieltest das eigentliche Navigationsproblem.
     if (clearsShots) clearEnemyShots(x, y, radius);
 
     sfxNova();
     vibrate(16);
   },
 
-  /**
-   * Sturmflut — der Notausgang.
-   *
-   * Räumt den ganzen Schirm samt Projektilen. Im Spieltest fehlte genau das:
-   * Ab einem gewissen Gedränge war die Lage nicht mehr aufzulösen, weil es
-   * kein Werkzeug gab, das den Schirm wieder lesbar macht.
-   */
   stormSurge(raw) {
     const p = world.player;
     if (!p) return;
@@ -199,7 +175,6 @@ export const api = {
     vibrate([30, 40, 60]);
   },
 
-  /** Grundschleppnetz: zieht sämtliche Signale heran. */
   trawl() {
     const p = world.player;
     if (!p || !world.orbs.length) return;
@@ -207,7 +182,6 @@ export const api = {
     for (const o of world.orbs) {
       if (o.dead) continue;
       o.magnetized = true;
-      // Anstoß zum Spieler hin, damit die Bahn sichtbar bleibt statt zu springen.
       const dx = p.x - o.x;
       const dy = p.y - o.y;
       const d = Math.hypot(dx, dy) || 1;
@@ -226,9 +200,19 @@ export const api = {
   },
 
   oilPatch(x, y, radius, damage) {
-    if (world.zones.length >= 40) return;
-    const zone = spawnZone(x, y, radius, 90, '#b6ff5c', (z) => {
-      areaDamage(z.x, z.y, damage * 0.2, z.radius,
+    // Eigener Ringpuffer für Ölspuren, unabhängig von anderen Zonen.
+    let oilCount = 0;
+    let oldestOil = null;
+    for (const z of world.zones) {
+      if (!z.dead && z.flammable) {
+        oilCount++;
+        if (!oldestOil) oldestOil = z;
+      }
+    }
+    if (oilCount >= MAX_OIL_PATCHES && oldestOil) oldestOil.dead = true;
+
+    const zone = spawnZone(x, y, radius, 110, '#b6ff5c', (z) => {
+      areaDamage(z.x, z.y, damage * 0.35, z.radius,
         [TAG.ZERSETZUNG, TAG.ZONE], '#b6ff5c', null, 'Ölspur');
     });
     if (zone) zone.flammable = true;
@@ -237,6 +221,8 @@ export const api = {
   dragField(radius) {
     const p = world.player;
     if (!p) return;
+    dragFieldRadius = radius;
+
     const hit = enemyGrid.query(p.x, p.y, radius, neighbours);
     const r2 = radius * radius;
     for (const e of hit) {
@@ -245,6 +231,9 @@ export const api = {
       const dy = e.y - p.y;
       if (dx * dx + dy * dy > r2) continue;
       e.dragged = 2;
+      // Kurze Vereisung im Schleppfeld: macht Kaltwasser-Synergien (Eisbruch,
+      // Frostbruch, Bergung) direkt mit dem Schleppanker nutzbar.
+      e.freezeTimer = Math.max(e.freezeTimer, 18);
     }
   },
 
@@ -260,7 +249,7 @@ export const api = {
       const dy = e.y - p.y;
       if (dx * dx + dy * dy > range * range) continue;
 
-      let diff = Math.abs(((Math.atan2(dy, dx) - angle + Math.PI * 3) % (Math.PI * 2)) - Math.PI);
+      const diff = Math.abs(((Math.atan2(dy, dx) - angle + Math.PI * 3) % (Math.PI * 2)) - Math.PI);
       if (diff > spread) continue;
 
       e.revealed = 12;
@@ -274,9 +263,9 @@ export const api = {
     world.drones.push(new Drone(p.x, p.y, damage));
   },
 
-  dropBeacon(x, y, lifeMs) {
-    world.beacons.length = 0;
-    const beacon = new Beacon(x, y, lifeMs);
+  dropBeacon(x, y, lifeMs, radius = 260) {
+    while (world.beacons.length >= MAX_BEACONS) world.beacons.shift();
+    const beacon = new Beacon(x, y, lifeMs, radius);
     world.beacons.push(beacon);
     world.decoy = beacon;
   },
@@ -293,6 +282,9 @@ registerDamageApi(api);
 // --- Ablauf ---------------------------------------------------------------
 
 export function updateLoadout(player, dtMs, ts) {
+  dragFieldRadius = 0;
+  searchlightState = null;
+
   for (const slot of player.systems) {
     slot.def.update?.(player, slot, dtMs, api);
   }
@@ -308,7 +300,7 @@ export function updateLoadout(player, dtMs, ts) {
 
   for (const b of world.beacons) if (!b.dead) b.update(dtMs);
   compact(world.beacons, (b) => !b.dead);
-  if (world.decoy?.dead) world.decoy = null;
+  world.decoy = world.beacons.length ? world.beacons[world.beacons.length - 1] : null;
 
   for (let i = arcs.length - 1; i >= 0; i--) {
     if (arcs[i].until <= clock.now) arcs.splice(i, 1);
@@ -317,6 +309,18 @@ export function updateLoadout(player, dtMs, ts) {
 
 export function drawLoadout(ctx) {
   const p = world.player;
+
+  if (dragFieldRadius > 0 && p) {
+    ctx.save();
+    ctx.strokeStyle = '#9fe8ff';
+    ctx.globalAlpha = 0.22;
+    ctx.lineWidth = 1.4;
+    ctx.setLineDash([6, 6]);
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, dragFieldRadius, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
 
   if (searchlightState && p) {
     const { angle, spread, range } = searchlightState;
@@ -333,6 +337,7 @@ export function drawLoadout(ctx) {
 
   for (const b of world.beacons) b.draw(ctx);
   for (const m of world.mines) m.draw(ctx);
+  for (const m of world.enemyMines) m.draw(ctx);
   for (const d of world.drones) d.draw(ctx);
   for (const e of world.escorts) e.draw(ctx);
 

@@ -12,23 +12,30 @@ gebaut, Tastatur ist der Zweitweg.
 
 ```bash
 npm install
-npm run dev      # Entwicklungsserver, im Netz erreichbar unter der angezeigten IP
+npm run dev      # Entwicklungsserver (für WLAN-Test: npx vite --host)
+npm run test     # Kern- und Mechaniktests (node:test)
 npm run build    # Produktionsbündel nach dist/
 npm run preview  # gebautes Bündel lokal prüfen
 ```
 
-Der Dev-Server bindet auf alle Schnittstellen (`host: true`), damit man auf dem
-Telefon im selben WLAN testen kann — dafür ist das Spiel schließlich gebaut.
+Der Dev-Server bindet standardmäßig auf `localhost` (Port 5173); zum Testen auf
+dem Telefon im selben WLAN lässt er sich gezielt mit `npx vite --host` starten.
 
 ## Steuerung
 
 | | Touch | Tastatur |
 |---|---|---|
-| Fahrt | Daumen auf der linken Bildschirmhälfte | `WASD` / Pfeiltasten |
-| Notmanöver | Taste unten rechts | `Leertaste` |
+| Fahrt | Floating Joystick frei auf dem Schirm | `WASD` / Pfeiltasten |
+| Notmanöver | Taste unten rechts (Linkshänder-Modus: links) | `Leertaste` |
+| Karten / Wagnis | Antippen | `1` / `2` / `3`, `R` Auswurf, `B` Streichen |
 | Pause | Taste oben Mitte | `Esc` oder `P` |
 
 ## Kernmechaniken
+
+**Fahrzeuge der Hafenwache.** Fünf wählbare Schiffe auf dem Startbildschirm —
+*Wachboot* (Allrounder), *Brandungskutter* (Nahkampf), *Peilboot* (Präzision),
+*Minensucher* (Revierkontrolle) und *Bergungsschlepper* (Ausdauer). Jedes
+startet mit eigenem Signalgeber, System und Rumpfprofil.
 
 **Signalgeber.** Bis zu drei Waffen gleichzeitig, jede mit eigener Feuerpause.
 Jede hat genau eine exklusive Mechanik, die keine andere über Feuerrate
@@ -51,25 +58,32 @@ Schleppnetz-Nova gleichzeitig, auch die, die du erst später erwirbst.
 **Systeme.** Vier Plätze, je bis zu fünf Ausbaustufen. Zum Überleben:
 Lenzpumpe (Regeneration), Wellenbrecher (schluckt einen Treffer), Schotten
 dicht, Nebelwand, Rettungsinsel (einmalig, selten). Zum Angriff: Geleitboot,
-Wasserbombe, Minenleger, Ölspur, Schleppanker, Suchscheinwerfer, Bordflieger,
-Funkfeuer, Prallblech.
+Wasserbombe, Sturmflut, Grundschleppnetz, Minenleger, Ölspur, Schleppanker,
+Suchscheinwerfer, Bordflieger, Funkfeuer, Prallblech.
 
 **Kopplungen.** Zwölf seltene Karten, die eine Marke in eine andere umleiten —
 etwa *Kielwasserdruck* (jede Durchfahrt löst eine Druckwelle aus) oder
 *Kettenschlag* (große Druckwellen lösen eine zweite aus). Sie sind der Grund,
 warum zwei Fahrten mit denselben Karten unterschiedlich spielen.
 
-**Bordbuch.** Zugeklappte Übersicht auf jedem Auswahlbildschirm: Signalgeber,
-Systeme mit Stufen, Markenbalken, Kopplungen, Wagnisse. Jede Verstärkerkarte
-sagt zusätzlich, auf wie viele deiner Quellen sie wirkt.
+**Bordbuch.** Zugeklappte Übersicht auf jedem Auswahl- und Pausenbildschirm:
+Signalgeber, Systeme mit Stufen, Markenbalken, Kopplungen, Wagnisse — am Ende
+der Fahrt zusätzlich mit vollständigem Schadensbuch. Jede Verstärkerkarte sagt
+zusätzlich, auf wie viele deiner Quellen sie wirkt.
 
 **Sturmjäger.** Eine Karte, die die Seltenheitsziehung anhebt — passend zur
-Beaufort-Leiter, auf der höhere Stufen buchstäblich stärkere Winde sind. Eine
-Karte hebt die Ziehung etwa auf das Niveau von Stufe 25.
+Beaufort-Leiter, auf der höhere Stufen buchstäblich stärkere Winde sind.
 
 **Drei Plätze mit Rollen.** Das Angebot zieht Platz 1 aus dem, was du schon
 hast (Vertiefung), Platz 2 aus dem Rest (Breite), Platz 3 frei. Ohne das wäre
 ein Build bei über vierzig Kartentypen nicht mehr entwickelbar.
+
+**Großkampfschiffe & Radar-Ereignisse.** Alle drei Minuten läuft ein
+Großkampfschiff auf (*Zerstörer „Nordsee“*, *Schlachtkreuzer „Skagerrak“*,
+*Flaggschiff „Mahlstrom“*) mit eigenem Angriffsmuster, Boss-Leiste und
+garantiertem Beutegut. Dazwischen unterbrechen optionale Radar-Ereignisse
+(*Seenotboje*, *Schmuggler-Konvoi*, *Sturmböe*) die Fahrt mit taktischen
+Zusatzzielen.
 
 **Gefechtserfahrung.** Kontakte, die lange auf dem Schirm bleiben, steigen alle
 22 s eine Stufe auf (bis vier): schneller, härter, gepanzerter — sichtbar an
@@ -96,8 +110,9 @@ gegen mehr Ertrag, gültig für den Rest der Fahrt. Phasen der Übermacht bleibe
 möglich — aber wer zu stark geworden ist, bekommt einen Grund, sich freiwillig
 wieder in Gefahr zu bringen, und die Bestenliste belohnt es.
 
-**Neuauswurf und Streichung.** Drei Neuauswürfe pro Fahrt, und Kartentypen
-lassen sich dauerhaft aus dem Pool nehmen.
+**Neuauswurf und Streichung.** Drei Neuauswürfe und zwei Streichungen pro Fahrt.
+Eine Streichung nimmt den Kartentyp dauerhaft aus dem Pool und ersetzt gezielt
+nur diesen einen Platz.
 
 **Abschussfolge.** Der Punktefaktor wächst mit der Abschussrate und bricht bei
 jedem Rumpftreffer auf 1 ein. Jede volle Stufe wird quittiert — mit Ring, Text
@@ -136,12 +151,16 @@ Blitz ausgelöst hat. Einzeln abschaltbar und dauerhaft gespeichert:
 
 | Schalter | Betrifft |
 |---|---|
-| Ton | alle Klänge |
+| Ton & Lautstärke | alle Klänge, 3 Lautstärkestufen |
+| Sonar-Ping | wiederkehrender Takt-Ping je Radar-Umlauf |
 | Bildruckeln | Kamerazittern bei Einschlägen |
 | Blitze | bildschirmfüllende Aufheller |
 | Trefferstopp | kurzes Anhalten der Zeit |
 | Zeitlupe | Ausrollen vor Auswahlbildschirmen |
 | Vibration | Haptik auf Geräten, die sie können |
+| Schadenszahlen | aufsummierte Trefferwerte über Kontakten |
+| Linkshänder | spiegelt Manöver-Taste nach links |
+| Farbkontrast | Palette für Rot-Grün-Sehschwäche |
 
 Meldet das System `prefers-reduced-motion`, sind Ruckeln, Blitze und
 Trefferstopp von vornherein aus. Bewegungsempfindlichkeit und Photosensibilität

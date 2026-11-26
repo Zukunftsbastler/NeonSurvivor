@@ -104,7 +104,7 @@ export const COUPLINGS = [
   {
     id: 'prisenkommando',
     name: 'Prisenkommando',
-    hint: 'Bergung heilt auch das Geleit und stärkt es',
+    hint: 'Heilung stärkt Geleitboote und Bordflieger für 5 s (+45 %)',
     listens: [TAG.BERGUNG],
     after: (ctx) => ctx.api.mendEscorts(),
   },

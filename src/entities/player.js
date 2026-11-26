@@ -9,13 +9,15 @@ import { acquireBullet } from './bullet.js';
 import { shake, flash, ring, hitStop } from '../render/juice.js';
 import { vibrate } from '../core/settings.js';
 import { noteTaken } from '../systems/ledger.js';
+import { enemyGrid } from '../systems/spatial.js';
 import { TAG, MAX_AMPLIFICATION } from '../config/tags.js';
-import { MAX_SYSTEM_SLOTS, maxLevelOf } from '../config/systems.js';
+import { MAX_SYSTEM_SLOTS, maxLevelOf, systemById } from '../config/systems.js';
 import { api as loadoutApi } from '../systems/loadout.js';
 import { COUPLINGS } from '../config/couplings.js';
+import { NOVA_EVERY } from '../config/upgrades.js';
 import { sfxShoot, sfxCharged, sfxDash, sfxPlayerHit } from '../audio/sfx.js';
 import {
-  WEAPONS, TRAIT,
+  WEAPONS, EFFECTS, TRAIT,
   BRANDUNG_RECOIL,
   TAKT_INTERVAL, TAKT_BONUS, TAKT_PIERCE,
   PEILUNG_FULL_MS, PEILUNG_MAX_BONUS, PEILUNG_STILL_THRESHOLD,
@@ -43,30 +45,35 @@ const DASH_IFRAME_MS = 220;
 /** Schutzfenster nach einem Treffer — nötig, seit Kontakte den Aufprall überleben. */
 const HIT_IFRAME_MS = 620;
 
-// Im Schadensbuch war die Druckwelle mit 45 % die mit Abstand stärkste Quelle
-// der ganzen Fahrt. Seltener und schwächer — sie soll ein Höhepunkt sein,
-// nicht die Hauptwaffe.
-const NOVA_EVERY = 40;
+const targetCandidates = [];
 
 export class Player {
-  constructor() {
+  constructor(ship = null) {
     this.x = world.width / 2;
     this.y = world.height / 2;
     this.radius = 15;
+    this.ship = ship;
 
     this.level = 1;
     this.xp = 0;
     this.xpToNext = xpForLevel(1);
 
-    this.hp = BASE.maxHp;
+    this.baseMaxHp = ship?.maxHp ?? BASE.maxHp;
+    this.hp = this.baseMaxHp;
     this.bonusMaxHp = 0;
     this.damageMult = 1;
 
     // Additive Stapel. Die Umrechnung in Endwerte passiert in den Gettern —
     // dadurch kann kein Wert negativ oder null werden, egal wie viel stapelt.
-    this.stacks = { haste: 0, dash: 0, speed: 0, magnet: 0, hull: 0 };
+    this.stacks = {
+      haste: 0,
+      dash: 0,
+      speed: ship?.speedStack ?? 0,
+      magnet: 0,
+      hull: 0,
+    };
 
-    this.weapons = [{ ...WEAPONS.taktgeber, lastShot: 0, shotCount: 0 }];
+    this.weapons = [buildStartWeapon(ship)];
 
     this.isDashing = false;
     this.dashTimer = 0;
@@ -76,6 +83,10 @@ export class Player {
 
     /** Marken-Verstärkung: Marke -> additiv gestapelter Anteil. */
     this.amp = Object.create(null);
+    if (ship?.amp) {
+      for (const [k, v] of Object.entries(ship.amp)) this.amp[k] = v;
+    }
+
     /** Eingebaute Systeme: { def, level, … systemeigener Zustand }. */
     this.systems = [];
     /** Erworbene Kopplungen. */
@@ -86,6 +97,8 @@ export class Player {
     this.shieldPulse = 0;
     this.tempHaste = 0;
     this.tempHasteUntil = 0;
+    /** Prisenkommando: zeitlich begrenzter Overdrive für Geleit & Bordflieger. */
+    this.escortBoostUntil = 0;
     this.signalCount = 0;
 
     this.invulnUntil = 0;
@@ -93,12 +106,21 @@ export class Player {
     this.moveFraction = 0;
     this.orbsCollected = 0;
     this.slowFactor = 1;
+
+    /** Dezente Kielwasser-Spur für besseres Fahrgefühl. */
+    this.wake = [];
+    this.wakeAcc = 0;
+
+    if (ship?.systemId && ship.systemLevel > 0) {
+      const def = systemById(ship.systemId);
+      if (def) this.addSystem(def, Math.max(0, ship.systemLevel - 1));
+    }
   }
 
   // --- Abgeleitete Werte -------------------------------------------------
 
   get maxHp() {
-    return Math.max(1, (BASE.maxHp + this.bonusMaxHp) * state.mods.maxHpMult);
+    return Math.max(1, (this.baseMaxHp + this.bonusMaxHp) * state.mods.maxHpMult);
   }
 
   get fireRate() {
@@ -106,19 +128,10 @@ export class Player {
     return BASE.fireRate / (1 + this.stacks.haste + temp) / state.mods.hasteMult;
   }
 
-  /**
-   * Gesamtverstärkung eines Ereignisses.
-   *
-   * Marken multiplizieren sich untereinander — das ist der Grund, warum sich
-   * zwei ausgebaute Zweige gegenseitig tragen. Der Deckel verhindert, dass ein
-   * zweigleisiger Build davonläuft.
-   */
   amplify(tags) {
     if (!tags || !tags.length) return 1;
     let m = 1;
     for (const t of tags) m *= 1 + (this.amp[t] ?? 0);
-    // Wagnisse mit `ampAll` heben jede Marke. Der Ertrag wächst dadurch mit
-    // dem Build mit, statt eine feste Zahl zu bleiben.
     return Math.min(MAX_AMPLIFICATION, m * state.mods.ampAll);
   }
 
@@ -138,14 +151,6 @@ export class Player {
     return this.systems.find((s) => s.def.id === id) ?? null;
   }
 
-  /**
-   * Baut ein System ein oder aus.
-   *
-   * `grant` kommt aus der Seltenheit der Karte. Vorher hatte die Seltenheit
-   * bei Systemkarten überhaupt keine Wirkung — eine „Sturm"-Systemkarte war
-   * exakt dasselbe wie eine aus Windstille. Jetzt bringt sie mehrere Stufen
-   * auf einmal, und der Sturmjäger zahlt auch auf Systeme ein.
-   */
   addSystem(def, grant = 1) {
     const cap = maxLevelOf(def);
     const existing = this.findSystem(def.id);
@@ -159,19 +164,11 @@ export class Player {
 
     if (this.systems.length >= MAX_SYSTEM_SLOTS) return;
 
-    // Ein frisch eingebautes System läuft nicht auf Stufe 1 an: Bei vier
-    // Plätzen à fünf Stufen wären sonst zwanzig Karten nötig, um die Systeme
-    // überhaupt auszufahren — mehr, als eine Fahrt hergibt.
     const slot = { def, level: Math.min(cap, 1 + grant) };
     this.systems.push(slot);
     def.onAcquire?.(this, slot, loadoutApi);
-    def.onLevel?.(this, slot, loadoutApi);
   }
 
-  /**
-   * Wie viele Quellen an Bord diese Marke erzeugen. Steht auf den Karten
-   * („wirkt auf 3 deiner Quellen") und macht Synergie ohne Handbuch sichtbar.
-   */
   tagSources(tag) {
     let n = 0;
     for (const w of this.weapons) {
@@ -184,8 +181,7 @@ export class Player {
       const c = COUPLING_TAGS[id];
       if (c && c.includes(tag)) n++;
     }
-    // Notmanöver und Schleppnetz sind eigene Quellen, ohne Karte zu sein.
-    if (tag === TAG.MANOEVER) n++;
+    if (tag === TAG.MANOEVER || tag === TAG.KAELTE) n++;
     if (tag === TAG.SIGNAL && this.stacks.magnet > 0) n++;
     return n;
   }
@@ -196,7 +192,8 @@ export class Player {
 
   get speed() {
     const s = this.stacks.speed;
-    return BASE.speed * (1 + 1.2 * (s / (1 + s))) * this.slowFactor;
+    const eventBoost = state.activeEvent?.type === 'boee' ? 1.15 : 1;
+    return BASE.speed * (1 + 1.2 * (s / (1 + s))) * this.slowFactor * eventBoost;
   }
 
   get pickupRange() {
@@ -205,18 +202,17 @@ export class Player {
   }
 
   get aimRange() {
-    // Ein Funkstörer in der Nähe drückt die Erfassung — deshalb lohnt es sich,
-    // ihn zuerst zu nehmen.
     const jam = world.jammed > 0 ? 0.45 : 1;
     return 800 * state.mods.aimRange * jam;
   }
 
   /**
-   * Momentum (Ruderanlage) und Kampfmoral (Rumpfschott) machen aus zwei
-   * reinen Komfortwerten offensive Entscheidungen.
+   * Momentum (Ruderanlage) und Kampfmoral (Rumpfschott).
+   * stacks.speed speichert den Wert (+0,1 je Windstille): * 0,6 ergibt spürbare
+   * +6 % je Karte bis zum Deckel von +30 %.
    */
   get damage() {
-    const momentum = 1 + Math.min(0.3, this.stacks.speed * 0.15) * this.moveFraction;
+    const momentum = 1 + Math.min(0.3, this.stacks.speed * 0.6) * this.moveFraction;
     const missing = Math.max(0, this.maxHp - this.hp);
     const moral = this.stacks.hull > 0 ? 1 + (missing / 100) * 0.08 : 1;
     return BASE.damage * this.damageMult * state.mods.damageMult * momentum * moral;
@@ -233,16 +229,25 @@ export class Player {
 
   // --- Kartenwirkungen ---------------------------------------------------
 
+  worstWeapon() {
+    if (!this.weapons.length) return null;
+    let worst = 0;
+    for (let i = 1; i < this.weapons.length; i++) {
+      const a = this.weapons[i].rarity?.id ?? 0;
+      const b = this.weapons[worst].rarity?.id ?? 0;
+      if (a < b) worst = i;
+    }
+    return this.weapons[worst];
+  }
+
   equipWeapon(weapon) {
-    const slot = { ...weapon, lastShot: 0, shotCount: 0 };
+    const slot = { ...weapon, tags: [...(weapon.tags ?? [TAG.IMPULS])], lastShot: 0, shotCount: 0 };
 
     if (this.weapons.length < MAX_WEAPON_SLOTS) {
       this.weapons.push(slot);
       return;
     }
 
-    // Ersetzt wird der schwächste Platz, nicht blind der aktuelle — im
-    // Prototyp konnte eine hochseltene Waffenkarte ein Rückschritt sein.
     let worst = 0;
     for (let i = 1; i < this.weapons.length; i++) {
       const a = this.weapons[i].rarity?.id ?? 0;
@@ -254,7 +259,6 @@ export class Player {
 
   addProjectiles(n) {
     this.extraProjectiles = (this.extraProjectiles ?? 0) + n;
-    this.damageMult *= 0.92;
   }
 
   addDamage(v) { this.damageMult *= 1 + v; }
@@ -267,12 +271,16 @@ export class Player {
   addHull(v) {
     this.stacks.hull += 1;
     this.bonusMaxHp += v;
-    // Ohne Deckelung lief die Rumpfanzeige im Prototyp über 100 %.
     this.hp = Math.min(this.maxHp, this.hp + v * 1.5);
   }
 
   get projectileCount() {
     return 1 + (this.extraProjectiles ?? 0);
+  }
+
+  clampToBounds() {
+    this.x = Math.max(this.radius, Math.min(world.width - this.radius, this.x));
+    this.y = Math.max(this.radius, Math.min(world.height - this.radius, this.y));
   }
 
   // --- Ablauf ------------------------------------------------------------
@@ -282,11 +290,10 @@ export class Player {
     const mag = Math.hypot(move.x, move.y);
     this.moveFraction = Math.min(1, mag);
 
-    // Peilstrahl lädt nur auf ruhiger Plattform. Das gibt zum ersten Mal
-    // einen Grund, bewusst STEHEN ZU BLEIBEN — die Gegenbewegung zum
-    // Dauerlauf, der bisher die dominante Strategie war.
     if (mag < PEILUNG_STILL_THRESHOLD) this.stillMs += dtMs;
     else this.stillMs = 0;
+
+    if (this.shieldPulse > 0) this.shieldPulse = Math.max(0, this.shieldPulse - dtMs / 450);
 
     this.updateDash(move, ts, dtMs);
 
@@ -295,14 +302,21 @@ export class Player {
 
     this.x += vec.x * speed * ts;
     this.y += vec.y * speed * ts;
+    this.clampToBounds();
 
-    this.x = Math.max(this.radius, Math.min(world.width - this.radius, this.x));
-    this.y = Math.max(this.radius, Math.min(world.height - this.radius, this.y));
+    // Dezente Kielwasser-Spur bei Fahrt.
+    this.wakeAcc += dtMs;
+    if ((mag > 0.15 || this.isDashing) && this.wakeAcc >= 55) {
+      this.wakeAcc = 0;
+      this.wake.push({ x: this.x, y: this.y, life: 1 });
+      if (this.wake.length > 7) this.wake.shift();
+    }
+    for (let i = this.wake.length - 1; i >= 0; i--) {
+      this.wake[i].life -= dtMs / 420;
+      if (this.wake[i].life <= 0) this.wake.splice(i, 1);
+    }
 
     this.fireWeapons(dtMs);
-
-    // Nebelbänke setzen den Faktor jeden Frame neu; ohne Rücksetzung bliebe
-    // der Spieler nach dem Verlassen des Feldes langsam.
     this.slowFactor = 1;
   }
 
@@ -315,8 +329,6 @@ export class Player {
       this.lastDashTime = now;
       this.dashHitList.clear();
 
-      // Im Prototyp machte `x: dx || 1` aus einem reinen Aufwärts-Manöver
-      // eine Diagonale, und der Vektor war nicht normiert.
       let dx = move.x;
       let dy = move.y;
       if (dx === 0 && dy === 0) dx = 1;
@@ -336,23 +348,25 @@ export class Player {
     }
   }
 
-  /** Erstattet einen Teil des Cooldowns — Belohnung für ein Manöver durch Kontakte. */
   refundDash(ratio = 0.35) {
     this.lastDashTime -= this.dashCooldown * ratio;
   }
 
-  fireWeapons(dtMs) {
+  fireWeapons() {
     const now = clock.now;
+    let cachedTarget = undefined;
 
     for (const w of this.weapons) {
       const interval = this.fireRate * w.rate;
       if (now - w.lastShot <= interval) continue;
 
-      const target = findTarget(this.x, this.y, this.aimRange);
-      if (!target) continue;
+      if (cachedTarget === undefined) {
+        cachedTarget = findTarget(this.x, this.y, this.aimRange);
+      }
+      if (!cachedTarget) continue;
 
       w.lastShot = now;
-      this.shoot(w, target);
+      this.shoot(w, cachedTarget);
     }
   }
 
@@ -380,14 +394,12 @@ export class Player {
     }
 
     if (w.trait === TRAIT.BRANDUNG) {
-      // Rückstoß: Der Fächer schiebt den Spieler aus der Gefahrenzone heraus,
-      // in die er für den Nahbereichsbonus hinein muss.
       this.x -= Math.cos(baseAngle) * BRANDUNG_RECOIL;
       this.y -= Math.sin(baseAngle) * BRANDUNG_RECOIL;
+      this.clampToBounds();
     }
 
     if (charged) {
-      // Ein geladener Schuss darf sich anders anfühlen als der Grundtakt.
       sfxCharged();
       shake(2.5);
       ring(this.x, this.y, 6, 34, PALETTE.salvage, 220, 2);
@@ -395,10 +407,6 @@ export class Player {
       sfxShoot(w.trait);
     }
 
-    // Streuung wächst mit der Projektilzahl. Im Prototyp war sie konstant:
-    // 20 Projektile lagen in einem 5,7°-Kegel und trafen alle denselben
-    // Kontakt — Salve war damit ein reiner Schadensmultiplikator und hob die
-    // Eigenart des Fächers vollständig auf.
     const spread = w.spread * (1 + Math.log2(1 + count) * 0.55);
     const color = w.tint ?? PALETTE.system;
 
@@ -431,17 +439,15 @@ export class Player {
   // --- Zustandsänderungen -------------------------------------------------
 
   gainXp(amount, onLevelUp) {
-    this.xp += amount * state.mods.xpGain;
+    const eventMult = state.activeEvent?.type === 'boee' ? 1.5 : 1;
+    this.xp += amount * state.mods.xpGain * eventMult;
 
-    let levelled = false;
     while (this.xp >= this.xpToNext) {
       this.xp -= this.xpToNext;
       this.level++;
       this.xpToNext = xpForLevel(this.level);
-      levelled = true;
+      onLevelUp?.();
     }
-
-    if (levelled) onLevelUp?.();
   }
 
   collectOrb() {
@@ -453,8 +459,6 @@ export class Player {
   takeDamage(amount, source = 'Kontakt') {
     if (this.invulnerable) return false;
 
-    // Wellenbrecher schluckt den Treffer vollständig, bevor irgendetwas
-    // anderes greift — sonst wäre die Schadensminderung darauf verschwendet.
     const shield = this.findSystem('wellenbrecher');
     if (shield && shield.def.absorb(this, shield)) {
       this.invulnUntil = clock.now + HIT_IFRAME_MS;
@@ -480,8 +484,6 @@ export class Player {
     spawnLabel(this.x, this.y - 20, `−${Math.round(amount)}`, PALETTE.alarm);
     spawnParticles(this.x, this.y, 8, PALETTE.alarm, 1.2);
 
-    // Ein Rumpftreffer ist das wichtigste negative Ereignis im Spiel und
-    // muss auch dann ankommen, wenn der Blick woanders klebt.
     const severity = Math.min(1, amount / Math.max(1, this.maxHp * 0.35));
     hitStop(55);
     shake(7 + severity * 9);
@@ -491,7 +493,6 @@ export class Player {
 
     if (this.hp > 0) return false;
 
-    // Rettungsinsel: einmal pro Fahrt geht es weiter statt unterzugehen.
     const raft = this.systems.find((sl) => sl.def.id === 'rettungsinsel' && !sl.used);
     if (raft) {
       raft.used = true;
@@ -507,28 +508,110 @@ export class Player {
   }
 
   heal(amount) {
+    if (!(amount > 0)) return;
+    const before = this.hp;
     this.hp = Math.min(this.maxHp, this.hp + amount);
+    // Prisenkommando greift bei jeder echten Heilung (Lenzpumpe wie Bergung).
+    if (this.couplings.has('prisenkommando') && (this.hp - before > 0.02 || amount >= 1)) {
+      loadoutApi.mendEscorts();
+    }
   }
 
   draw(ctx) {
     const flashing = this.invulnerable && Math.floor(clock.now / 60) % 2 === 0;
 
-    // Fassreichweite als dezenter Ring. Wird gedeckelt gezeichnet — im
-    // Prototyp konnte der Radius auf mehrere tausend Pixel wachsen.
+    // Kielwasser-Spur.
+    if (this.wake.length) {
+      ctx.fillStyle = PALETTE.system;
+      for (const w of this.wake) {
+        ctx.globalAlpha = Math.max(0, w.life * 0.28);
+        ctx.beginPath();
+        ctx.arc(w.x, w.y, 2.2 * w.life, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    // Fassreichweite als dezenter Ring.
     ctx.strokeStyle = 'rgba(61, 251, 135, 0.10)';
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.arc(this.x, this.y, Math.min(this.pickupRange, Math.max(world.width, world.height)), 0, Math.PI * 2);
     ctx.stroke();
 
-    // Ladeanzeige des Peilstrahls direkt am Signal — kein Blick zum HUD nötig.
+    // Nebelwand aktiv: gestrichelte Deckungsaura.
+    if (clock.now < world.smokeUntil) {
+      ctx.save();
+      ctx.strokeStyle = PALETTE.chrome;
+      ctx.globalAlpha = 0.55;
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([5, 5]);
+      ctx.beginPath();
+      ctx.arc(this.x, this.y, this.radius + 16, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Funkstörer in Reichweite: sichtbarer Hinweis am eigenen Signal.
+    if (world.jammed > 0) {
+      ctx.save();
+      ctx.strokeStyle = PALETTE.alarm;
+      ctx.globalAlpha = 0.45 + 0.25 * Math.sin(performance.now() / 110);
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([3, 4]);
+      ctx.beginPath();
+      ctx.arc(this.x, this.y, this.radius + 21, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Wellenbrecher-Schild: geladener Ring oder Ladebogen.
+    const shield = this.findSystem('wellenbrecher');
+    if (shield) {
+      ctx.save();
+      if (shield.charged) {
+        const pulse = this.shieldPulse * 6;
+        ctx.strokeStyle = '#9fe8ff';
+        ctx.globalAlpha = 0.55 + this.shieldPulse * 0.4;
+        ctx.lineWidth = 2 + this.shieldPulse * 1.5;
+        ctx.beginPath();
+        ctx.arc(this.x, this.y, this.radius + 6 + pulse, 0, Math.PI * 2);
+        ctx.stroke();
+      } else {
+        const total = Math.max(1000, (16 - shield.level * 2.2) * 1000);
+        const pct = Math.max(0, Math.min(1, 1 - shield.rechargeLeft / total));
+        ctx.strokeStyle = 'rgba(159, 232, 255, 0.35)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(this.x, this.y, this.radius + 6, -Math.PI / 2, -Math.PI / 2 + pct * Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Ladeanzeige des Peilstrahls direkt am Signal.
     if (this.weapons.some((w) => w.trait === TRAIT.PEILUNG) && this.peilungCharge > 0.02) {
       const c = this.peilungCharge;
       ctx.strokeStyle = c >= 1 ? '#ffffff' : PALETTE.salvage;
       ctx.lineWidth = 3;
       ctx.beginPath();
-      ctx.arc(this.x, this.y, this.radius + 8, -Math.PI / 2, -Math.PI / 2 + c * Math.PI * 2);
+      ctx.arc(this.x, this.y, this.radius + 10, -Math.PI / 2, -Math.PI / 2 + c * Math.PI * 2);
       ctx.stroke();
+    }
+
+    // Taktgeber-Fortschritt (4 Punkte bis zum 5. durchschlagenden Impuls).
+    const takt = this.weapons.find((w) => w.trait === TRAIT.TAKT);
+    if (takt) {
+      const step = takt.shotCount % TAKT_INTERVAL;
+      const ready = step === TAKT_INTERVAL - 1;
+      for (let i = 0; i < TAKT_INTERVAL - 1; i++) {
+        const px = this.x + (i - 1.5) * 6;
+        const py = this.y + this.radius + 9;
+        ctx.fillStyle = i < step ? (ready ? '#ffffff' : PALETTE.salvage) : 'rgba(95, 143, 124, 0.35)';
+        ctx.beginPath();
+        ctx.arc(px, py, ready ? 2 : 1.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
 
     ctx.save();
@@ -547,8 +630,6 @@ export class Player {
       ctx.lineTo(-6, 0);
       ctx.lineTo(-10, -9);
     } else {
-      // Peilzeichen statt Kreis: Raute mit Innenkreuz — auf kleinem Display
-      // eindeutig vom runden Kontaktsymbol zu unterscheiden.
       ctx.moveTo(0, -this.radius);
       ctx.lineTo(this.radius * 0.78, 0);
       ctx.lineTo(0, this.radius);
@@ -572,19 +653,20 @@ export class Player {
   }
 }
 
-/**
- * XP-Bedarf.
- *
- * Der Prototyp multiplizierte mit 1,5 pro Stufe: Stufe 22 verlangte
- * kumuliert rund 1,5 Mio. XP, weshalb ab Stufe ~21 gar keine Karten mehr
- * kamen — genau der Punkt, an dem das Spiel aufhörte, Entscheidungen zu
- * verlangen. Jetzt werden Stufen seltener, hören aber nie auf.
- */
-/**
- * Steilheit der Aufstiegskurve. Kleiner = schnellere Stufen, mehr Karten
- * je Fahrt. Der Wert ist die zentrale Stellschraube dafür, wie tief ein Build
- * innerhalb einer Fahrt überhaupt wachsen kann.
- */
+function buildStartWeapon(ship) {
+  const tpl = WEAPONS[ship?.weaponId] ?? WEAPONS.taktgeber;
+  const w = { ...tpl, tags: [...(tpl.tags ?? [TAG.IMPULS])], lastShot: 0, shotCount: 0 };
+  if (ship?.weaponEffect && EFFECTS[ship.weaponEffect]) {
+    const eff = EFFECTS[ship.weaponEffect];
+    w.effect = eff.id;
+    w.name = `${w.name} (${eff.name})`;
+    w.hint = `${w.hint} · ${eff.hint}`;
+    w.tint = eff.color;
+    if (eff.tag && !w.tags.includes(eff.tag)) w.tags.push(eff.tag);
+  }
+  return w;
+}
+
 export const XP_CURVE = 18;
 
 export function xpForLevel(level) {
@@ -595,7 +677,13 @@ export function findTarget(x, y, maxRange) {
   let best = null;
   let bestDist = maxRange * maxRange;
 
-  for (const e of world.enemies) {
+  // Bei kleiner Erfassungsreichweite spart das Raster Prüfungen; bei großer
+  // Reichweite ist der lineare Scan über die kurze Gegnerliste günstiger.
+  const list = maxRange < 420
+    ? enemyGrid.query(x, y, maxRange, targetCandidates)
+    : world.enemies;
+
+  for (const e of list) {
     if (e.dead) continue;
     const dx = e.x - x;
     const dy = e.y - y;
@@ -608,4 +696,4 @@ export function findTarget(x, y, maxRange) {
   return best;
 }
 
-export { BASE as PLAYER_BASE, DASH_MS };
+export { BASE as PLAYER_BASE, DASH_MS, NOVA_EVERY };

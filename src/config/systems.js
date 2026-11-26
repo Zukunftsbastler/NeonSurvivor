@@ -25,6 +25,11 @@ export function levelDots(level) {
   return '●'.repeat(level) + '○'.repeat(MAX_SYSTEM_LEVEL - level);
 }
 
+/** Gedämpfte Skalierung für Reichweite, Dauer und Abklingzeit aus Markenverstärkern. */
+function softScale(amp, factor = 0.35, cap = 2.2) {
+  return Math.min(cap, 1 + Math.log1p(Math.max(0, amp - 1)) * factor);
+}
+
 export const SYSTEMS = {
   // --- Überleben ---------------------------------------------------------
 
@@ -106,7 +111,8 @@ export const SYSTEMS = {
     tags: [TAG.ZONE],
     describe: (lvl) => `${(1.2 + lvl * 0.45).toFixed(1)} s Deckung`,
     onPlayerHit(p, slot, api) {
-      api.smokeScreen((1.2 + slot.level * 0.45) * 1000);
+      const dur = (1.2 + slot.level * 0.45) * softScale(api.amplify([TAG.ZONE]), 0.3, 1.8) * 1000;
+      api.smokeScreen(dur);
     },
   },
 
@@ -176,7 +182,8 @@ export const SYSTEMS = {
     update(p, slot, dtMs, api) {
       slot.timer -= dtMs;
       if (slot.timer > 0) return;
-      slot.timer = (24 - slot.level * 3) * 1000;
+      const haste = softScale(api.amplify([TAG.SIGNAL]), 0.35, 2.0);
+      slot.timer = ((24 - slot.level * 3) * 1000) / haste;
       api.trawl();
     },
   },
@@ -209,7 +216,8 @@ export const SYSTEMS = {
       slot.timer -= dtMs;
       if (slot.timer > 0) return;
       slot.timer = 420;
-      api.oilPatch(p.x, p.y, 34 + slot.level * 7, systemPower(p, 0.06 + slot.level * 0.05));
+      const radius = (34 + slot.level * 7) * softScale(api.amplify([TAG.ZONE]), 0.22, 1.5);
+      api.oilPatch(p.x, p.y, radius, systemPower(p, 0.1 + slot.level * 0.065));
     },
   },
 
@@ -217,11 +225,12 @@ export const SYSTEMS = {
     id: 'schleppanker',
     name: 'Schleppanker',
     category: 'angriff',
-    hint: 'Bremst alles in deiner Nähe',
+    hint: 'Bremst und vereist alles in deiner Nähe',
     tags: [TAG.KAELTE, TAG.ZONE],
-    describe: (lvl) => `${Math.round(110 + lvl * 26)} px Reichweite`,
+    describe: (lvl) => `${Math.round(115 + lvl * 26)} px Reichweite`,
     update(p, slot, dtMs, api) {
-      api.dragField(110 + slot.level * 26);
+      const scale = softScale(api.amplify([TAG.ZONE, TAG.KAELTE]), 0.22, 1.55);
+      api.dragField((115 + slot.level * 26) * scale);
     },
   },
 
@@ -268,7 +277,8 @@ export const SYSTEMS = {
       slot.timer -= dtMs;
       if (slot.timer > 0) return;
       slot.timer = (11 - slot.level) * 1000;
-      api.dropBeacon(p.x, p.y, (5 + slot.level * 1.2) * 1000);
+      const scale = softScale(api.amplify([TAG.ZONE, TAG.SIGNAL]), 0.25, 1.6);
+      api.dropBeacon(p.x, p.y, (5 + slot.level * 1.2) * 1000 * scale, 260 * scale);
     },
   },
 
@@ -277,7 +287,7 @@ export const SYSTEMS = {
     name: 'Prallblech',
     category: 'angriff',
     hint: 'Wirft Gegnerprojektile zurück',
-    tags: [TAG.NAHBEREICH],
+    tags: [TAG.NAHBEREICH, TAG.IMPULS],
     describe: (lvl) => `${Math.round(20 + lvl * 14)} % Rückwurf`,
     /** Wahrscheinlichkeit, ein eingehendes Projektil zurückzuwerfen. */
     reflectChance(slot) {

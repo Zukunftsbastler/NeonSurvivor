@@ -1,16 +1,16 @@
 /**
- * Wellensteuerung und Schwierigkeit.
- *
- * Der Spawn-Abstand des Prototyps kannte nur eine Richtung: Er sank bei guter
- * Abschussrate auf den Boden von 10 und stieg praktisch nie wieder. Jetzt
- * atmet er in beide Richtungen und ist an die Fahrtzeit gekoppelt.
+ * Wellensteuerung, Schwierigkeit und Großkampfschiffe (Bosse).
  */
 
 import { world } from '../core/world.js';
-import { state } from '../core/state.js';
+import { state, showBanner } from '../core/state.js';
 import { clock } from '../core/clock.js';
 import { Enemy, pairCoupled } from '../entities/enemy.js';
-import { ENEMY_TYPES } from '../config/enemies.js';
+import { ENEMY_TYPES, BOSS_TYPES, BOSS_INTERVAL_S } from '../config/enemies.js';
+import { PALETTE } from '../config/theme.js';
+import { flash, shake } from '../render/juice.js';
+import { sfxBossAlert } from '../audio/sfx.js';
+import { vibrate } from '../core/settings.js';
 
 const MAX_ENEMIES = 110;
 const BASE_INTERVAL = 60;
@@ -19,10 +19,12 @@ const MAX_INTERVAL = 100;
 
 let spawnTimer = 0;
 let spawnInterval = BASE_INTERVAL;
+let nextBossAtS = BOSS_INTERVAL_S;
 
 export function resetDirector() {
   spawnTimer = 0;
   spawnInterval = BASE_INTERVAL;
+  nextBossAtS = BOSS_INTERVAL_S;
 }
 
 /** Gewichtete Auswahl unter den Typen, die zur aktuellen Fahrtzeit freigeschaltet sind. */
@@ -41,14 +43,32 @@ function pickType(minutes) {
   return pool[0].id;
 }
 
+function spawnBoss() {
+  const def = BOSS_TYPES[state.bossCount % BOSS_TYPES.length];
+  state.bossCount++;
+
+  const boss = new Enemy(def.id, null, 0, def);
+  world.enemies.push(boss);
+  state.boss = boss;
+
+  showBanner('GROSSKAMPFSCHIFF ERFASST', def.name, PALETTE.alarm, 4200);
+  flash(PALETTE.alarm, 0.22, 320);
+  shake(10);
+  sfxBossAlert();
+  vibrate([35, 50, 45]);
+}
+
 export function updateDirector(ts) {
-  // Spielzeit, nicht Wanduhrzeit: Während einer Pause oder eines
-  // Auswahlbildschirms darf das Beobachtungsfenster nicht weiterlaufen,
-  // sonst wertet der Director eine Abschussrate von null.
   const now = clock.now;
   const minutes = state.elapsedTime / 60;
 
   state.difficultyMultiplier = 1 + minutes * 0.5;
+
+  // Alle 3 Minuten läuft ein Großkampfschiff auf (sofern keines mehr aktiv ist).
+  if (!state.boss && state.elapsedTime >= nextBossAtS) {
+    nextBossAtS = state.elapsedTime + BOSS_INTERVAL_S;
+    spawnBoss();
+  }
 
   if (now - state.lastDirectorCheck > 5000) {
     const killRate = state.enemiesKilledRecent / 5;
@@ -62,12 +82,16 @@ export function updateDirector(ts) {
   spawnTimer -= ts;
   if (spawnTimer > 0) return;
 
-  if (world.enemies.length < MAX_ENEMIES) {
+  // Während ein Boss aktiv ist, reguläre Spawn-Dichte etwas zurücknehmen,
+  // damit der Schirm lesbar bleibt.
+  const cap = state.boss ? 70 : MAX_ENEMIES;
+  if (world.enemies.length < cap) {
     const spawned = new Enemy(pickType(minutes));
     world.enemies.push(spawned);
     if (spawned.hasTrait('gekoppelt')) pairCoupled(world.enemies);
   }
 
+  const bossBrake = state.boss ? 1.45 : 1;
   const rate = state.difficultyMultiplier * state.mods.spawnRate;
-  spawnTimer = Math.max(2, spawnInterval / rate);
+  spawnTimer = Math.max(2.5, (spawnInterval * bossBrake) / rate);
 }

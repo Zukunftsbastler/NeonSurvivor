@@ -15,12 +15,12 @@ import { hitStop, shake, ring, flash } from '../render/juice.js';
 import { vibrate } from '../core/settings.js';
 import { sfxHit, sfxDetonate, sfxNova, sfxFreeze } from '../audio/sfx.js';
 import { PALETTE } from '../config/theme.js';
-import { TAG, NAHBEREICH_DISTANCE, FERNBEREICH_DISTANCE } from '../config/tags.js';
+import { TAG, NAHBEREICH_DISTANCE, fernbereichDistance } from '../config/tags.js';
 import { dealDamage, areaDamage } from './damage.js';
 import {
   TRAIT, EFFECTS,
   BRANDUNG_RANGE, BRANDUNG_BONUS,
-  VEREISUNG_FRAMES, KORROSION_FRAMES,
+  VEREISUNG_FRAMES, KORROSION_FRAMES, KORROSION_TICK_SHARE,
   GRUNDMINE_RADIUS, GRUNDMINE_SHARE,
   BERGUNG_CHANCE, BERGUNG_HEAL,
   SYNERGY,
@@ -37,17 +37,39 @@ export function corrode(enemy, damage, frames = KORROSION_FRAMES) {
   enemy.corrosionDamage = Math.max(enemy.corrosionDamage, damage);
 }
 
+/**
+ * Korrosions-Tick über das zentrale Schadenssystem: dadurch wirken
+ * Beizmittel (+Zersetzung), Beizbeute (Kopplung), Widerstände und das Schadensbuch.
+ */
+export function resolveCorrosionTick(enemy) {
+  dealDamage(
+    enemy,
+    enemy.corrosionDamage * KORROSION_TICK_SHARE,
+    [TAG.ZERSETZUNG],
+    EFFECTS.korrosion.color,
+    'Korrosion',
+  );
+}
+
 /** Grundminen-Detonation. */
 export function detonate(origin, damage, sourceEnemy) {
-  spawnParticles(origin.x, origin.y, 8, PALETTE.contact, 1.3);
-  ring(origin.x, origin.y, 6, GRUNDMINE_RADIUS, PALETTE.contact, 300, 3);
+  const isShatter = !!sourceEnemy?.frozen;
+  const mult = isShatter ? SYNERGY.SPLITTER_MULT : 1;
+  const color = isShatter ? EFFECTS.vereisung.color : PALETTE.contact;
+
+  spawnParticles(origin.x, origin.y, isShatter ? 14 : 8, color, isShatter ? 1.7 : 1.3);
+  ring(origin.x, origin.y, 6, GRUNDMINE_RADIUS * (isShatter ? 1.2 : 1), color, 300, isShatter ? 4 : 3);
   sfxDetonate();
-  shake(2.2);
+  shake(isShatter ? 3.5 : 2.2);
 
   areaDamage(
     origin.x, origin.y,
-    damage * GRUNDMINE_SHARE, GRUNDMINE_RADIUS,
-    [TAG.DRUCKWELLE], PALETTE.contact, sourceEnemy, 'Grundmine',
+    damage * GRUNDMINE_SHARE * mult,
+    GRUNDMINE_RADIUS * (isShatter ? 1.15 : 1),
+    [TAG.DRUCKWELLE],
+    color,
+    sourceEnemy,
+    isShatter ? 'Grundmine (Eissplitter)' : 'Grundmine',
   );
 
   // Korrosion + Grundmine: die Detonation reißt eine Korrosionswolke auf.
@@ -55,9 +77,12 @@ export function detonate(origin, damage, sourceEnemy) {
     const cloudDamage = sourceEnemy.corrosionDamage;
     spawnZone(origin.x, origin.y, GRUNDMINE_RADIUS * 1.2, SYNERGY.WOLKE_FRAMES, EFFECTS.korrosion.color, (zone) => {
       const inside = enemyGrid.query(zone.x, zone.y, zone.radius, neighbours);
+      const r2 = zone.radius * zone.radius;
       for (const e of inside) {
         if (e.dead) continue;
-        if (Math.hypot(e.x - zone.x, e.y - zone.y) <= zone.radius) corrode(e, cloudDamage);
+        const dx = e.x - zone.x;
+        const dy = e.y - zone.y;
+        if (dx * dx + dy * dy <= r2) corrode(e, cloudDamage);
       }
     });
   }
@@ -83,9 +108,6 @@ function applyEffect(bullet, enemy, player) {
       if (Math.random() < chance) {
         player.heal(BERGUNG_HEAL * player.amplify([TAG.BERGUNG]));
         spawnLabel(player.x, player.y - 24, '+RUMPF', EFFECTS.bergung.color);
-        // Eigenes Ereignis mit Bergungsmarke — sonst griffe die Kopplung
-        // „Prisenkommando" nie.
-        dealDamage(enemy, 0, [TAG.BERGUNG], EFFECTS.bergung.color, 'Bergung');
       }
       break;
     }
@@ -96,12 +118,14 @@ function applyEffect(bullet, enemy, player) {
 }
 
 export function updateBullets(ts, player) {
+  const farDist = fernbereichDistance(world.width, world.height);
+
   for (const b of world.bullets) {
     if (b.dead) continue;
     b.update(ts);
     if (b.dead) continue;
 
-    const hit = enemyGrid.query(b.x, b.y, b.radius + 26, neighbours);
+    const hit = enemyGrid.query(b.x, b.y, b.radius + 36, neighbours);
 
     for (const e of hit) {
       if (e.dead || b.hitList.has(e)) continue;
@@ -113,12 +137,10 @@ export function updateBullets(ts, player) {
 
       let raw = b.damage;
 
-      // Nah- und Fernbereich ergeben sich aus der tatsächlich zurückgelegten
-      // Strecke, nicht aus der Waffe. Deshalb entstehen die Marken erst hier.
       const travelled = b.travelled();
       const tags = [...(b.tags ?? [TAG.IMPULS])];
       if (travelled < NAHBEREICH_DISTANCE) tags.push(TAG.NAHBEREICH);
-      else if (travelled > FERNBEREICH_DISTANCE) tags.push(TAG.FERNBEREICH);
+      else if (travelled > farDist) tags.push(TAG.FERNBEREICH);
 
       if (b.trait === TRAIT.BRANDUNG && travelled < BRANDUNG_RANGE) raw *= BRANDUNG_BONUS;
 
@@ -151,9 +173,8 @@ export function updateEnemyBullets(ts, player) {
     b.update(ts);
     if (b.dead) continue;
 
-    // Zurückgeworfene Projektile suchen sich ihre ehemaligen Absender.
     if (b.reflected) {
-      const near = enemyGrid.query(b.x, b.y, b.radius + 26, neighbours);
+      const near = enemyGrid.query(b.x, b.y, b.radius + 36, neighbours);
       for (const e of near) {
         if (e.dead || b.hitList.has(e)) continue;
         const rr = e.radius + b.radius;
@@ -171,7 +192,6 @@ export function updateEnemyBullets(ts, player) {
     const dy = b.y - player.y;
     if (dx * dx + dy * dy > r * r) continue;
 
-    // Prallblech wirft das Projektil zurück, statt es einzustecken.
     if (prallblech && Math.random() < prallblech.def.reflectChance(prallblech)) {
       b.reflect(player.damage * 0.8);
       spawnParticles(player.x, player.y, 6, PALETTE.system, 1.4);
@@ -186,12 +206,19 @@ export function updateEnemyBullets(ts, player) {
   compact(world.enemyBullets, (b) => !b.dead);
 }
 
+export function updateEnemyMines(dtMs, player) {
+  for (const m of world.enemyMines) {
+    if (!m.dead) m.update(dtMs, player);
+  }
+  compact(world.enemyMines, (m) => !m.dead);
+}
+
 /** Durchfahrt — macht das Manöver zum Positionierungswerkzeug mit Belohnung. */
 export function resolveDash(player) {
   if (!player.isDashing) return;
 
   const reach = player.radius + 12;
-  const hit = enemyGrid.query(player.x, player.y, reach + 24, neighbours);
+  const hit = enemyGrid.query(player.x, player.y, reach + 32, neighbours);
 
   for (const e of hit) {
     if (e.dead || player.dashHitList.has(e)) continue;
@@ -202,7 +229,13 @@ export function resolveDash(player) {
     if (dx * dx + dy * dy > r * r) continue;
 
     player.dashHitList.add(e);
-    dealDamage(e, player.damage * 1.5, [TAG.MANOEVER, TAG.NAHBEREICH], PALETTE.system, 'Notmanöver');
+    dealDamage(
+      e,
+      player.damage * 1.5,
+      [TAG.MANOEVER, TAG.NAHBEREICH, TAG.KAELTE],
+      PALETTE.system,
+      'Notmanöver',
+    );
     freeze(e, 60);
     spawnParticles(e.x, e.y, 4, PALETTE.system, 1);
 
@@ -215,20 +248,22 @@ export function updateZones(ts) {
   compact(world.zones, (z) => !z.dead);
 }
 
-/** Druckwelle des Schleppnetzes — jedes 25. aufgefasste Signal. */
+/** Druckwelle des Schleppnetzes — jedes N. aufgefasste Signal. */
 export function schleppnetzNova(player) {
   const radius = 190;
   spawnParticles(player.x, player.y, 16, PALETTE.salvage, 2);
 
-  // NUR Druckwelle, nicht zusätzlich Signal: Mit beiden Marken wirkten
-  // Peilempfänger UND Sprengkopf auf dieselbe Wirkung, und die Druckwelle
-  // machte im Schadensbuch 45 % der gesamten Fahrt. Die Signalmarke gehört
-  // zur Wirtschaft, nicht zum Schaden.
   areaDamage(player.x, player.y, player.damage * 1.6, radius,
     [TAG.DRUCKWELLE], PALETTE.salvage, null, 'Schleppnetz');
 
   const hit = enemyGrid.query(player.x, player.y, radius, neighbours);
-  for (const e of hit) if (!e.dead) freeze(e, 45);
+  const r2 = radius * radius;
+  for (const e of hit) {
+    if (e.dead) continue;
+    const dx = e.x - player.x;
+    const dy = e.y - player.y;
+    if (dx * dx + dy * dy <= r2) freeze(e, 45);
+  }
 
   spawnZone(player.x, player.y, radius, 26, PALETTE.salvage, null);
   spawnLabel(player.x, player.y - 34, 'DRUCKWELLE', PALETTE.salvage);

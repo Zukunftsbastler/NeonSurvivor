@@ -67,8 +67,17 @@ export class Bullet {
     if (this.life <= 0) this.dead = true;
 
     const m = 60;
-    if (this.x < -m || this.x > world.width + m || this.y < -m || this.y > world.height + m) {
-      if (!this.returning) this.dead = true;
+    const outOfBounds = this.x < -m || this.x > world.width + m || this.y < -m || this.y > world.height + m;
+    if (outOfBounds && !this.returning) {
+      // Echolot darf auf schmalen Smartphone-Displays am Rand umkehren statt
+      // spurlos zu verschwinden, bevor ECHO_TURN_AT überhaupt erreicht ist.
+      if (this.trait === TRAIT.ECHO) {
+        this.x = Math.max(-m + 2, Math.min(world.width + m - 2, this.x));
+        this.y = Math.max(-m + 2, Math.min(world.height + m - 2, this.y));
+        this.turnAround();
+      } else {
+        this.dead = true;
+      }
     }
   }
 

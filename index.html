@@ -47,7 +47,12 @@
         </div>
       </div>
 
-      <div></div>
+      <div id="bossBarWrap" class="hidden" aria-live="polite">
+        <div id="bossName" class="boss-name"></div>
+        <div class="bar bar-boss">
+          <div id="bossFill" class="bar-fill"></div>
+        </div>
+      </div>
     </div>
 
     <div id="controls" class="hidden">
@@ -58,7 +63,7 @@
     </div>
 
     <!-- Startbildschirm -->
-    <section id="startScreen" class="overlay overlay--top">
+    <section id="startScreen" class="overlay overlay--top overlay--start">
       <h1 id="gameTitle">SEEGANG</h1>
       <p id="gameSubtitle" class="subtitle">Radarwache — Hafenrevier</p>
 
@@ -67,6 +72,8 @@
         Die Bordsysteme feuern selbsttätig auf das nächste Ziel — deine Aufgabe ist
         die Fahrt.
       </p>
+
+      <div id="shipPicker" class="ship-picker" role="radiogroup" aria-label="Fahrzeug wählen"></div>
 
       <label class="note" for="nicknameInput">Rufzeichen</label>
       <input
@@ -83,8 +90,8 @@
       <button id="startBtn" class="btn btn--primary" type="button">Ablegen</button>
 
       <p class="note">
-        Steuerung: Daumen auf der linken Bildschirmhälfte lenkt · Taste rechts für das
-        Notmanöver · am Rechner WASD und Leertaste, Pause mit Esc.
+        Steuerung: Daumen lenkt frei auf dem Schirm · Taste rechts für das
+        Notmanöver · am Rechner WASD, Leertaste, 1–3 für Karten und Esc für Pause.
       </p>
 
       <details class="settings">
@@ -101,15 +108,17 @@
 
     <!-- Ausrüstung -->
     <section id="levelUpScreen" class="overlay hidden">
-      <h2>Neue Ausrüstung</h2>
+      <h2 id="levelUpHeading">Neue Ausrüstung</h2>
       <details class="logbook"></details>
       <div id="cardsContainer"></div>
       <p id="banishHint"></p>
       <div class="card-tools">
         <button id="rerollBtn" class="btn btn--ghost" type="button">
-          Neu auswerfen (<span class="count">3</span>)
+          Neu auswerfen (<span class="count">3</span>) <span class="key-hint">R</span>
         </button>
-        <button id="banishBtn" class="btn btn--ghost" type="button">Typ streichen</button>
+        <button id="banishBtn" class="btn btn--ghost" type="button">
+          Typ streichen (<span class="count">2</span>) <span class="key-hint">B</span>
+        </button>
       </div>
     </section>
 
@@ -122,7 +131,9 @@
       </p>
       <details class="logbook"></details>
       <div id="pactList"></div>
-      <button id="pactSkipBtn" class="btn btn--ghost" type="button">Kurs halten</button>
+      <button id="pactSkipBtn" class="btn btn--ghost" type="button">
+        Kurs halten <span class="key-hint">Esc</span>
+      </button>
     </section>
 
     <!-- Pause -->
@@ -158,7 +169,10 @@
         Übertragen wird nichts.
       </p>
 
-      <button id="restartBtn" class="btn btn--primary" type="button">Neue Fahrt</button>
+      <div class="card-tools">
+        <button id="quickRestartBtn" class="btn btn--primary" type="button">Sofort neu ablegen</button>
+        <button id="restartBtn" class="btn btn--ghost" type="button">Zum Hafen</button>
+      </div>
       <a class="link" href="impressum.html">Impressum &amp; Datenschutz</a>
     </section>
 

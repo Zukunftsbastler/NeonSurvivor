@@ -10,6 +10,7 @@
  */
 
 import { blip, noise, thud, isReady, audioState } from './synth.js';
+import { settings } from '../core/settings.js';
 
 const lastPlayed = Object.create(null);
 
@@ -193,8 +194,31 @@ export function sfxPact() {
 
 /** Radar-Sweep: ein Ping pro Umlauf. Gibt dem Spiel seinen Puls. */
 export function sfxSweepPing() {
-  if (!can()) return;
+  if (!can() || !settings.radarPing) return;
   blip({ from: 1320, to: 1180, dur: 0.5, type: 'sine', gain: 0.045, send: 0.75 });
+}
+
+/** Großkampfschiff erfasst — tiefes Nebelhorn / Doppelalarm. */
+export function sfxBossAlert() {
+  if (!can()) return;
+  blip({ from: 146, to: 138, dur: 0.7, type: 'sawtooth', gain: 0.14, send: 0.55 });
+  blip({ from: 146, to: 130, dur: 0.85, type: 'sawtooth', gain: 0.16, send: 0.6, delay: 0.45 });
+  thud({ from: 110, to: 38, dur: 0.75, gain: 0.35, delay: 0.1 });
+}
+
+/** Radar-Ereignis beginnt — markanter Funkruf. */
+export function sfxEventStart() {
+  if (!can()) return;
+  blip({ from: 880, to: 880, dur: 0.09, type: 'triangle', gain: 0.08, send: 0.45 });
+  blip({ from: 1320, to: 1320, dur: 0.16, type: 'sine', gain: 0.09, send: 0.55, delay: 0.12 });
+}
+
+/** Radar-Ereignis erfolgreich abgeschlossen. */
+export function sfxEventComplete() {
+  if (!can()) return;
+  [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => {
+    blip({ from: f, to: f * 1.01, dur: i === 3 ? 0.45 : 0.14, type: 'triangle', gain: 0.09, send: 0.4, delay: i * 0.065 });
+  });
 }
 
 /** Warnton bei kritischem Rumpf. */

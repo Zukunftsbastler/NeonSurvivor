@@ -1,9 +1,6 @@
 /**
- * Eigene Einheiten und Auslagen: Geleitboote, Bordflieger, Seeminen, Funkfeuer.
- *
- * Alle vier hängen an Marken und laufen damit automatisch in den Wirkketten
- * mit — ein „+Geleit"-Verstärker hebt Boote und Flieger, ohne dass hier etwas
- * davon steht.
+ * Eigene Einheiten und Auslagen: Geleitboote, Bordflieger, Seeminen, Funkfeuer
+ * sowie gegnerische Seeminen.
  */
 
 import { world } from '../core/world.js';
@@ -26,7 +23,6 @@ export class Escort {
     this.x = 0;
     this.y = 0;
     this.lastShot = 0;
-    this.intact = true;
     this.dead = false;
   }
 
@@ -34,12 +30,13 @@ export class Escort {
     const p = world.player;
     if (!p) return;
 
-    this.angle += (dtMs / 1000) * 1.25;
+    const boosted = clock.now < (p.escortBoostUntil ?? 0);
+    this.angle += (dtMs / 1000) * (boosted ? 1.55 : 1.25);
     this.radius = 60 + level * 5;
     this.x = p.x + Math.cos(this.angle) * this.radius;
     this.y = p.y + Math.sin(this.angle) * this.radius;
 
-    const interval = 900 - level * 90;
+    const interval = (900 - level * 90) / (boosted ? 1.3 : 1);
     if (clock.now - this.lastShot < interval) return;
 
     const target = nearestOther(this.x, this.y, 340, null);
@@ -47,11 +44,9 @@ export class Escort {
 
     this.lastShot = clock.now;
 
-    // Das Geleit feuert direkt statt über Projektile: Bei fünf Booten wären
-    // das sonst hunderte zusätzliche Objekte pro Sekunde auf dem Handy.
-    const bonus = this.intact ? 1.25 : 1;
-    dealDamage(target, systemPower(world.player, 0.3 + level * 0.22) * bonus,
-      [TAG.GELEIT, TAG.IMPULS], PALETTE.salvage, 'Geleitboot');
+    const bonus = boosted ? 1.45 : 1;
+    dealDamage(target, systemPower(p, 0.35 + level * 0.24) * bonus,
+      [TAG.GELEIT, TAG.IMPULS], boosted ? '#ff9e9e' : PALETTE.salvage, 'Geleitboot');
     spawnParticles(target.x, target.y, 2, PALETTE.salvage, 0.9);
     this.beamUntil = clock.now + 90;
     this.beamTo = { x: target.x, y: target.y };
@@ -59,10 +54,13 @@ export class Escort {
   }
 
   draw(ctx) {
+    const boosted = clock.now < (world.player?.escortBoostUntil ?? 0);
+    const col = boosted ? '#ff9e9e' : PALETTE.salvage;
+
     if (this.beamUntil > clock.now && this.beamTo) {
-      ctx.strokeStyle = PALETTE.salvage;
-      ctx.globalAlpha = 0.45;
-      ctx.lineWidth = 1.2;
+      ctx.strokeStyle = col;
+      ctx.globalAlpha = boosted ? 0.65 : 0.45;
+      ctx.lineWidth = boosted ? 1.8 : 1.2;
       ctx.beginPath();
       ctx.moveTo(this.x, this.y);
       ctx.lineTo(this.beamTo.x, this.beamTo.y);
@@ -70,11 +68,11 @@ export class Escort {
       ctx.globalAlpha = 1;
     }
 
-    drawGlow(ctx, PALETTE.salvage, 13, this.x, this.y, this.intact ? 0.8 : 0.45);
+    drawGlow(ctx, col, boosted ? 16 : 13, this.x, this.y, boosted ? 0.95 : 0.75);
     ctx.save();
     ctx.translate(this.x, this.y);
     ctx.rotate(this.angle + Math.PI / 2);
-    ctx.fillStyle = this.intact ? PALETTE.salvage : PALETTE.chrome;
+    ctx.fillStyle = col;
     ctx.beginPath();
     ctx.moveTo(0, -6);
     ctx.lineTo(4, 5);
@@ -107,22 +105,25 @@ export class Drone {
 
     if (!this.target || this.target.dead) this.target = nearestOther(this.x, this.y, 520, null);
 
+    const boosted = clock.now < (world.player?.escortBoostUntil ?? 0);
+
     if (this.target) {
       const dx = this.target.x - this.x;
       const dy = this.target.y - this.y;
       const d = Math.hypot(dx, dy) || 1;
-      this.vx += (dx / d) * 0.55 * ts;
-      this.vy += (dy / d) * 0.55 * ts;
+      this.vx += (dx / d) * (boosted ? 0.7 : 0.55) * ts;
+      this.vy += (dy / d) * (boosted ? 0.7 : 0.55) * ts;
 
       const speed = Math.hypot(this.vx, this.vy);
-      const cap = 7.5;
+      const cap = boosted ? 9 : 7.5;
       if (speed > cap) {
         this.vx = (this.vx / speed) * cap;
         this.vy = (this.vy / speed) * cap;
       }
 
       if (d < this.target.radius + 7) {
-        dealDamage(this.target, this.damage, [TAG.GELEIT, TAG.IMPULS], PALETTE.salvage, 'Bordflieger');
+        const dmg = this.damage * (boosted ? 1.45 : 1);
+        dealDamage(this.target, dmg, [TAG.GELEIT, TAG.IMPULS], boosted ? '#ff9e9e' : PALETTE.salvage, 'Bordflieger');
         spawnParticles(this.x, this.y, 6, PALETTE.salvage, 1.4);
         this.dead = true;
         return;
@@ -134,11 +135,13 @@ export class Drone {
   }
 
   draw(ctx) {
-    drawGlow(ctx, PALETTE.salvage, 9, this.x, this.y, 0.7);
+    const boosted = clock.now < (world.player?.escortBoostUntil ?? 0);
+    const col = boosted ? '#ff9e9e' : PALETTE.salvage;
+    drawGlow(ctx, col, 9, this.x, this.y, boosted ? 0.9 : 0.7);
     ctx.save();
     ctx.translate(this.x, this.y);
     ctx.rotate(Math.atan2(this.vy, this.vx));
-    ctx.strokeStyle = PALETTE.salvage;
+    ctx.strokeStyle = col;
     ctx.lineWidth = 1.4;
     ctx.beginPath();
     ctx.moveTo(5, 0);
@@ -150,7 +153,7 @@ export class Drone {
   }
 }
 
-/** Seemine: scharf nach kurzer Verzögerung, zündet bei Annäherung. */
+/** Eigene Seemine: scharf nach kurzer Verzögerung, zündet bei Annäherung. */
 export class Mine {
   constructor(x, y, damage) {
     this.x = x;
@@ -197,7 +200,6 @@ export class Mine {
     ctx.arc(this.x, this.y, 6, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Hörner — macht die Mine auch bei kleiner Größe eindeutig.
     for (let i = 0; i < 4; i++) {
       const a = this.phase * 0.2 + (i / 4) * Math.PI * 2;
       ctx.beginPath();
@@ -209,14 +211,84 @@ export class Mine {
   }
 }
 
+/** Gegnerische Seemine: wird jeden Frame geprüft und zeigt ihren wahren Auslöseradius. */
+export class EnemyMine {
+  constructor(x, y, triggerRadius, damage) {
+    this.x = x;
+    this.y = y;
+    this.radius = triggerRadius;
+    this.damage = damage;
+    this.armIn = 550;
+    this.life = 5500;
+    this.dead = false;
+    this.phase = Math.random() * Math.PI * 2;
+  }
+
+  update(dtMs, player) {
+    this.armIn -= dtMs;
+    this.life -= dtMs;
+    this.phase += dtMs / 210;
+    if (this.life <= 0) {
+      this.dead = true;
+      return;
+    }
+    if (this.armIn > 0 || !player || player.invulnerable) return;
+
+    const dx = player.x - this.x;
+    const dy = player.y - this.y;
+    const hitR = this.radius + player.radius * 0.6;
+    if (dx * dx + dy * dy <= hitR * hitR) {
+      this.dead = true;
+      player.takeDamage(this.damage, 'Seemine (Kontakt)');
+      spawnParticles(this.x, this.y, 12, PALETTE.alarm, 1.7);
+      sfxDetonate();
+    }
+  }
+
+  draw(ctx) {
+    const armed = this.armIn <= 0;
+    const blink = armed ? 0.55 + 0.45 * Math.sin(this.phase * 1.4) : 0.25;
+    const fade = Math.min(1, this.life / 800);
+
+    // Wahrer Auslöseradius als feiner gestrichelter Warnkreis.
+    ctx.save();
+    ctx.strokeStyle = PALETTE.alarm;
+    ctx.globalAlpha = (armed ? 0.28 : 0.14) * fade;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    drawGlow(ctx, PALETTE.alarm, 12, this.x, this.y, blink * 0.65 * fade);
+
+    ctx.globalAlpha = (armed ? 0.9 : 0.45) * fade;
+    ctx.fillStyle = PALETTE.alarm;
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.lineWidth = 1.4;
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 + this.phase * 0.15;
+      ctx.beginPath();
+      ctx.moveTo(this.x + Math.cos(a) * 4.5, this.y + Math.sin(a) * 4.5);
+      ctx.lineTo(this.x + Math.cos(a) * 9, this.y + Math.sin(a) * 9);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+}
+
 /** Funkfeuer: bindet Kontakte an sich, statt sie auf den Spieler zu lassen. */
 export class Beacon {
-  constructor(x, y, lifeMs) {
+  constructor(x, y, lifeMs, radius = 260) {
     this.x = x;
     this.y = y;
     this.life = lifeMs;
     this.maxLife = lifeMs;
-    this.radius = 260;
+    this.radius = radius;
     this.dead = false;
     this.phase = 0;
   }

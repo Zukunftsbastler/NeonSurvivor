@@ -37,6 +37,10 @@ export const BEHAVIOR = {
   SANITAETER: 'sanitaeter',
   /** Verfolgt, ist aber getaktet unverwundbar. */
   GEIST: 'geist',
+  /** Großkampfschiff mit eigenem Angriffsmuster. */
+  BOSS: 'boss',
+  /** Fährt in Linie über den Schirm (Schmuggler-Konvoi). */
+  KONVOI: 'konvoi',
 };
 
 export const SHAPE = {
@@ -53,6 +57,7 @@ export const SHAPE = {
   ANTENNE: 'antenne',
   KREUZ: 'kreuz',
   PHANTOM: 'phantom',
+  BOSS: 'boss',
 };
 
 export const ENEMY_TYPES = {
@@ -217,7 +222,8 @@ export const TRAITS = {
   magnetisch: {
     id: 'magnetisch', name: 'Magnetisch',
     minute: 5, weight: 15,
-    pull: 0.55,
+    /** Zugkraft in Pixeln pro Sekunde (vorher 0,55 px/s — praktisch unspürbar). */
+    pull: 55,
     draw(ctx, r) {
       ctx.lineWidth = 1.2;
       for (const s of [-1, 1]) {
@@ -341,3 +347,61 @@ export const TRAIT_DRAW_BUDGET = 34;
  * mehr zu lesen war — der Spieltest nannte genau das als schwierigsten Punkt.
  */
 export const MAX_ENEMY_SHOTS = 55;
+
+/** Großkampfschiffe — erscheinen alle 3 Minuten. */
+export const BOSS_INTERVAL_S = 180;
+
+export const BOSS_TYPES = [
+  {
+    id: 'boss_zerstoerer',
+    name: 'Zerstörer „Nordsee“',
+    hp: 950,
+    speed: 1.05,
+    size: 32,
+    damage: 22,
+    behavior: BEHAVIOR.BOSS,
+    shape: SHAPE.BOSS,
+    fireIntervalMs: 1700,
+    radialCount: 8,
+    shotSpeed: 3.0,
+    shotDamage: 12,
+    escortIntervalMs: 8500,
+    escortType: 'schnellboot',
+    escortCount: 2,
+  },
+  {
+    id: 'boss_kreuzer',
+    name: 'Schlachtkreuzer „Skagerrak“',
+    hp: 1650,
+    speed: 0.95,
+    size: 36,
+    damage: 26,
+    behavior: BEHAVIOR.BOSS,
+    shape: SHAPE.BOSS,
+    fireIntervalMs: 1450,
+    radialCount: 10,
+    shotSpeed: 3.3,
+    shotDamage: 14,
+    escortIntervalMs: 7500,
+    escortType: 'rammer',
+    escortCount: 2,
+  },
+  {
+    id: 'boss_flaggschiff',
+    name: 'Flaggschiff „Mahlstrom“',
+    hp: 2500,
+    speed: 0.9,
+    size: 40,
+    damage: 30,
+    behavior: BEHAVIOR.BOSS,
+    shape: SHAPE.BOSS,
+    fireIntervalMs: 1250,
+    radialCount: 12,
+    shotSpeed: 3.5,
+    shotDamage: 16,
+    escortIntervalMs: 7000,
+    escortType: 'aufklaerer',
+    escortCount: 3,
+    dropsMines: true,
+  },
+];

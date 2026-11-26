@@ -50,10 +50,11 @@ function systemRows(p) {
   const rows = p.systems.map((slot) => {
     const cap = maxLevelOf(slot.def);
     const dots = '●'.repeat(slot.level) + '○'.repeat(Math.max(0, cap - slot.level));
-    return `<div class="log-row">
+    const desc = slot.used ? 'aufgebraucht' : slot.def.describe(slot.level);
+    return `<div class="log-row${slot.used ? ' is-empty' : ''}">
         <span class="log-name">${esc(slot.def.name)}</span>
         <span class="log-dots">${dots}</span>
-        <span class="log-meta">${esc(slot.def.describe(slot.level))}</span>
+        <span class="log-meta">${esc(desc)}</span>
       </div>`;
   });
 
@@ -137,7 +138,8 @@ function render(root) {
   if (!p) return;
 
   const summary = root.querySelector('.log-summary');
-  if (summary) summary.textContent = `Stufe ${p.level} · ${state.rerolls}× Auswurf`;
+  const shipLabel = p.ship?.name ? `${p.ship.name} · ` : '';
+  if (summary) summary.textContent = `${shipLabel}Stufe ${p.level} · ${state.rerolls}× Auswurf`;
 
   const body = root.querySelector('.log-body');
   if (!body) return;

@@ -1,36 +1,48 @@
 /**
- * Zeichenpfad.
- *
- * Der Hintergrund ist kein statisches Raster mehr, sondern ein Radarschirm mit
- * umlaufender Peilung. Der Sweep ist nicht nur Zierde: Er "malt" Kontakte an,
- * die danach abklingen. Dadurch entsteht Spannung aus unvollständiger
- * Information — ohne die Kontakte je ganz zu verstecken, was auf einem
- * Telefondisplay unfair wäre.
+ * Zeichenpfad mit gecachtem Radar-Hintergrund, Vignette-Cache,
+ * allokationsfreiem Sichtbudget und Startscreen-Radar.
  */
 
 import { world } from '../core/world.js';
 import { state } from '../core/state.js';
-import { PALETTE, SWEEP_PERIOD_MS } from '../config/theme.js';
-import { hexToRgba } from './glow.js';
+import { PALETTE, SWEEP_PERIOD_MS, FONT_UI } from '../config/theme.js';
+import { hexToRgba, clearGlowCache } from './glow.js';
 import { drawParticles, drawPopups, drawSparks } from '../entities/fx.js';
 import { pushCamera, popCamera, drawRings, drawFlashes } from './juice.js';
 import { drawLoadout } from '../systems/loadout.js';
+import { drawEvents } from '../systems/events.js';
 import { TRAIT_DRAW_BUDGET } from '../config/enemies.js';
 
 let sweepAngle = 0;
+
+/** Gecachtes statisches Radar-Raster + Vignette (nur bei Resize / Palettenwechsel neu). */
+let bgCache = null;
+let bgCacheW = 0;
+let bgCacheH = 0;
+let vignetteCache = null;
+
+/** Dezente Demo-Kontakte für den belebten Startbildschirm. */
+const AMBIENT_BLIPS = [
+  { angle: 0.7, dist: 0.28 },
+  { angle: 2.3, dist: 0.36 },
+  { angle: 4.1, dist: 0.22 },
+  { angle: 5.4, dist: 0.41 },
+];
 
 export function resetSweep() {
   sweepAngle = 0;
 }
 
-/**
- * Aktualisiert Peilwinkel und die Anmalung aller Kontakte.
- * Gibt `true` zurück, wenn der Strahl gerade einen Umlauf vollendet hat —
- * daran hängt der Sonar-Ping, der dem Spiel seinen Puls gibt.
- */
+export function invalidateRenderCaches() {
+  bgCache = null;
+  vignetteCache = null;
+  clearGlowCache();
+}
+
 export function updateSweep(dtMs) {
   const previous = sweepAngle;
-  sweepAngle = (sweepAngle + (dtMs / SWEEP_PERIOD_MS) * Math.PI * 2) % (Math.PI * 2);
+  const period = state.activeEvent?.type === 'boee' ? SWEEP_PERIOD_MS * 0.5 : SWEEP_PERIOD_MS;
+  sweepAngle = (sweepAngle + (dtMs / period) * Math.PI * 2) % (Math.PI * 2);
   const wrapped = sweepAngle < previous;
 
   const cx = world.width / 2;
@@ -39,7 +51,7 @@ export function updateSweep(dtMs) {
 
   for (const e of world.enemies) {
     const a = Math.atan2(e.y - cy, e.x - cx);
-    let diff = Math.abs(((a - sweepAngle + Math.PI * 3) % (Math.PI * 2)) - Math.PI);
+    const diff = Math.abs(((a - sweepAngle + Math.PI * 3) % (Math.PI * 2)) - Math.PI);
     if (diff < 0.28) e.paint = 1;
     else e.paint = Math.max(0, e.paint - decay);
   }
@@ -47,38 +59,75 @@ export function updateSweep(dtMs) {
   return wrapped;
 }
 
-function drawBackground(ctx) {
-  const { width: w, height: h } = world;
+function ensureBackgroundCache(w, h) {
+  if (bgCache && bgCacheW === w && bgCacheH === h) return bgCache;
 
-  ctx.fillStyle = PALETTE.screen;
-  ctx.fillRect(0, 0, w, h);
+  bgCacheW = w;
+  bgCacheH = h;
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, w);
+  c.height = Math.max(1, h);
+  const g = c.getContext('2d', { alpha: false });
+
+  g.fillStyle = PALETTE.screen;
+  g.fillRect(0, 0, w, h);
 
   const cx = w / 2;
   const cy = h / 2;
   const maxR = Math.hypot(w, h) / 2;
 
-  // Entfernungsringe statt kartesischem Raster: jeder vierte Ring hell.
   const step = 62;
-  ctx.lineWidth = 1;
+  g.lineWidth = 1;
   for (let i = 1, r = step; r < maxR; i++, r += step) {
-    ctx.strokeStyle = i % 4 === 0 ? PALETTE.gridMajor : PALETTE.grid;
-    ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx.stroke();
+    g.strokeStyle = i % 4 === 0 ? PALETTE.gridMajor : PALETTE.grid;
+    g.beginPath();
+    g.arc(cx, cy, r, 0, Math.PI * 2);
+    g.stroke();
   }
 
-  // Peilstrahlen alle 30°.
-  ctx.strokeStyle = PALETTE.grid;
-  ctx.beginPath();
+  g.strokeStyle = PALETTE.grid;
+  g.beginPath();
   for (let i = 0; i < 12; i++) {
     const a = (i / 12) * Math.PI * 2;
-    ctx.moveTo(cx, cy);
-    ctx.lineTo(cx + Math.cos(a) * maxR, cy + Math.sin(a) * maxR);
+    g.moveTo(cx, cy);
+    g.lineTo(cx + Math.cos(a) * maxR, cy + Math.sin(a) * maxR);
   }
-  ctx.stroke();
+  g.stroke();
 
-  // Nachleuchtender Sweep-Sektor.
+  bgCache = c;
+  return bgCache;
+}
+
+function ensureVignetteCache(w, h) {
+  if (vignetteCache && vignetteCache.width === w && vignetteCache.height === h) return vignetteCache;
+
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, w);
+  c.height = Math.max(1, h);
+  const g = c.getContext('2d');
+  const grad = g.createRadialGradient(
+    w / 2, h / 2, Math.min(w, h) * 0.32,
+    w / 2, h / 2, Math.max(w, h) * 0.72,
+  );
+  grad.addColorStop(0, hexToRgba(PALETTE.alarm, 0));
+  grad.addColorStop(1, hexToRgba(PALETTE.alarm, 1));
+  g.fillStyle = grad;
+  g.fillRect(0, 0, w, h);
+
+  vignetteCache = c;
+  return vignetteCache;
+}
+
+function drawBackground(ctx) {
+  const { width: w, height: h } = world;
+  const cached = ensureBackgroundCache(w, h);
+  ctx.drawImage(cached, 0, 0, w, h);
+
+  const cx = w / 2;
+  const cy = h / 2;
+  const maxR = Math.hypot(w, h) / 2;
   const trail = 0.55;
+
   const grad = ctx.createConicGradient?.(sweepAngle - trail, cx, cy);
   if (grad) {
     grad.addColorStop(0, hexToRgba(PALETTE.system, 0));
@@ -86,6 +135,17 @@ function drawBackground(ctx) {
     grad.addColorStop(trail / (Math.PI * 2) + 0.001, hexToRgba(PALETTE.system, 0));
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, w, h);
+  } else {
+    // Fallback für ältere WebViews ohne createConicGradient.
+    for (let i = 0; i < 3; i++) {
+      const frac = (i + 1) / 3;
+      ctx.fillStyle = hexToRgba(PALETTE.system, 0.045 * frac);
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.arc(cx, cy, maxR, sweepAngle - trail * (1 - i / 3), sweepAngle);
+      ctx.closePath();
+      ctx.fill();
+    }
   }
 
   ctx.strokeStyle = hexToRgba(PALETTE.system, 0.35);
@@ -96,6 +156,30 @@ function drawBackground(ctx) {
   ctx.stroke();
 }
 
+/** Langsamer, belebter Radarschirm hinter dem Startbildschirm. */
+export function renderStartScreen(dtMs) {
+  const { ctx, width: w, height: h } = world;
+  if (!ctx || !w || !h) return;
+
+  sweepAngle = (sweepAngle + (dtMs / (SWEEP_PERIOD_MS * 1.4)) * Math.PI * 2) % (Math.PI * 2);
+  drawBackground(ctx);
+
+  const cx = w / 2;
+  const cy = h / 2;
+  const span = Math.min(w, h);
+
+  for (const b of AMBIENT_BLIPS) {
+    const diff = ((sweepAngle - b.angle) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
+    const glow = Math.max(0.08, 1 - diff / 2.2);
+    const x = cx + Math.cos(b.angle) * span * b.dist;
+    const y = cy + Math.sin(b.angle) * span * b.dist;
+    ctx.fillStyle = hexToRgba(PALETTE.contact, glow * 0.55);
+    ctx.beginPath();
+    ctx.arc(x, y, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
 /** Roter Randpuls, wenn der Rumpf kritisch steht. */
 function drawDamageVignette(ctx, player) {
   const ratio = player.hp / player.maxHp;
@@ -103,69 +187,127 @@ function drawDamageVignette(ctx, player) {
 
   const intensity = (1 - ratio / 0.35) * (0.35 + 0.15 * Math.sin(performance.now() / 220));
   const { width: w, height: h } = world;
-  const grad = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.32, w / 2, h / 2, Math.max(w, h) * 0.72);
-  grad.addColorStop(0, hexToRgba(PALETTE.alarm, 0));
-  grad.addColorStop(1, hexToRgba(PALETTE.alarm, Math.max(0, intensity)));
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, w, h);
+  const vig = ensureVignetteCache(w, h);
+  ctx.save();
+  ctx.globalAlpha = Math.max(0, Math.min(0.6, intensity));
+  ctx.drawImage(vig, 0, 0, w, h);
+  ctx.restore();
+}
+
+/** Rand-Peilpfeile für Bosse, Leitschiffe oder aufladende Rammer außerhalb des Blickfelds. */
+function drawEdgeIndicators(ctx) {
+  const { width: w, height: h } = world;
+  const margin = 16;
+
+  for (const e of world.enemies) {
+    if (e.dead) continue;
+    if (!e.isBoss && !e.isElite && e.chargeState !== 'laden') continue;
+    if (e.x >= 0 && e.x <= w && e.y >= 0 && e.y <= h) continue;
+
+    const cx = w / 2;
+    const cy = h / 2;
+    const angle = Math.atan2(e.y - cy, e.x - cx);
+    const x = Math.max(margin, Math.min(w - margin, e.x));
+    const y = Math.max(margin + 46, Math.min(h - margin, e.y));
+
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+    ctx.fillStyle = PALETTE.alarm;
+    ctx.globalAlpha = 0.85;
+    const s = e.isBoss ? 9 : 6;
+    ctx.beginPath();
+    ctx.moveTo(s, 0);
+    ctx.lineTo(-s * 0.7, s * 0.65);
+    ctx.lineTo(-s * 0.7, -s * 0.65);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+function drawBanner(ctx) {
+  const b = state.banner;
+  if (!b) return;
+  const left = b.until - performance.now();
+  if (left <= 0) {
+    state.banner = null;
+    return;
+  }
+
+  const alpha = Math.min(1, left / 450);
+  const { width: w } = world;
+  const y = state.boss ? 114 : 96;
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.textAlign = 'center';
+  ctx.font = `700 12px ${FONT_UI}`;
+  ctx.fillStyle = b.color ?? PALETTE.system;
+  ctx.fillText(b.title, w / 2, y);
+
+  if (b.detail) {
+    ctx.font = `500 10px ${FONT_UI}`;
+    ctx.fillStyle = PALETTE.salvage;
+    ctx.fillText(b.detail, w / 2, y + 15);
+  }
+  ctx.restore();
 }
 
 export function render() {
   const { ctx, player } = world;
   if (!ctx) return;
 
-  // Hintergrund liegt außerhalb des Kameraversatzes — sonst zeigten sich beim
-  // Ruckeln schwarze Ränder am Bildrand.
   drawBackground(ctx);
 
   pushCamera(ctx);
 
+  drawEvents(ctx);
   for (const z of world.zones) z.draw(ctx);
   drawParticles(ctx);
   for (const o of world.orbs) o.draw(ctx);
-  // Sichtbudget: Bei vielen Kontakten tragen nur die nächstgelegenen ihre
-  // Merkmale — sonst wird der Schirm auf einem Telefon unlesbar.
-  const withTraits = world.enemies.length <= TRAIT_DRAW_BUDGET;
-  if (withTraits) {
-    for (const e of world.enemies) e.draw(ctx, true);
-  } else {
-    const p = world.player;
-    const budget = new Set(
-      [...world.enemies]
-        .sort((a, b) => (a.x - p.x) ** 2 + (a.y - p.y) ** 2 - ((b.x - p.x) ** 2 + (b.y - p.y) ** 2))
-        .slice(0, TRAIT_DRAW_BUDGET),
-    );
-    for (const e of world.enemies) e.draw(ctx, budget.has(e));
+
+  // Allokationsfreies Sichtbudget: bei vielen Kontakten tragen nur nahe Ziele
+  // (≤ 360 px) sowie Bosse/Elites/Konvoi ihre Merkmale.
+  const sparse = world.enemies.length <= TRAIT_DRAW_BUDGET;
+  const nearR2 = 360 * 360;
+  for (const e of world.enemies) {
+    if (sparse || !player || e.isBoss || e.isElite || e.isConvoy) {
+      e.draw(ctx, true);
+    } else {
+      const dx = e.x - player.x;
+      const dy = e.y - player.y;
+      e.draw(ctx, dx * dx + dy * dy <= nearR2);
+    }
   }
 
   drawLoadout(ctx);
   for (const b of world.enemyBullets) b.draw(ctx);
   for (const b of world.bullets) b.draw(ctx);
 
-  if (player) player.draw(ctx);
+  if (player && player.hp > 0) player.draw(ctx);
 
   drawRings(ctx);
   drawPopups(ctx);
 
   popCamera(ctx);
 
-  // Funken und Blitze zielen auf feste Bildschirmpunkte und dürfen deshalb
-  // nicht mitwackeln.
+  drawEdgeIndicators(ctx);
   drawSparks(ctx);
-  if (player) drawDamageVignette(ctx, player);
+  if (player && player.hp > 0) drawDamageVignette(ctx, player);
   drawFlashes(ctx);
 
   if (state.combo > 1.4) drawCombo(ctx);
+  drawBanner(ctx);
 }
 
 function drawCombo(ctx) {
   const { width: w } = world;
   ctx.save();
   ctx.textAlign = 'center';
-  // Unterhalb der Pausentaste: Auf 26 px lag der Text vorher hinter ihr.
-  const y = 82;
+  const y = state.boss ? 94 : 80;
   const strength = Math.min(1, (state.combo - 1) / 3);
-  ctx.font = `700 ${13 + strength * 5}px ui-monospace, monospace`;
+  ctx.font = `700 ${13 + strength * 5}px ${FONT_UI}`;
   ctx.fillStyle = hexToRgba(PALETTE.salvage, 0.35 + strength * 0.65);
   ctx.fillText(`FOLGE ×${state.combo.toFixed(1)}`, w / 2, y);
   ctx.restore();

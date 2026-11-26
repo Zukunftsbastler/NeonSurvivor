@@ -94,9 +94,18 @@ export function initAudio() {
 
 export function setEnabled(on) {
   audioState.enabled = on;
+  syncMasterGain();
+}
+
+export function setVolume(vol) {
+  audioState.volume = Math.max(0, Math.min(1, Number(vol) || 0));
+  syncMasterGain();
+}
+
+function syncMasterGain() {
   if (master && ctx) {
     master.gain.cancelScheduledValues(ctx.currentTime);
-    master.gain.setTargetAtTime(on ? audioState.volume : 0, ctx.currentTime, 0.02);
+    master.gain.setTargetAtTime(audioState.enabled ? audioState.volume : 0, ctx.currentTime, 0.02);
   }
 }
 
@@ -109,18 +118,26 @@ export function resumeAudio() {
 }
 
 function canPlay() {
-  return ready && audioState.enabled && ctx.state === 'running' && activeVoices < MAX_VOICES;
+  return ready && audioState.enabled && audioState.volume > 0.001 && ctx.state === 'running' && activeVoices < MAX_VOICES;
 }
 
-function trackVoice(node, endTime) {
+function trackVoice(node, endTime, extras = []) {
   activeVoices++;
+  let released = false;
+  let timer = 0;
   const release = () => {
-    activeVoices--;
+    if (released) return;
+    released = true;
+    if (timer) clearTimeout(timer);
+    activeVoices = Math.max(0, activeVoices - 1);
     try { node.disconnect(); } catch { /* bereits getrennt */ }
+    for (const extra of extras) {
+      try { extra.disconnect(); } catch { /* bereits getrennt */ }
+    }
   };
   node.onended = release;
   // Rückfalltimer, falls `onended` ausbleibt (kommt auf iOS gelegentlich vor).
-  setTimeout(release, Math.max(60, (endTime - ctx.currentTime) * 1000 + 260));
+  timer = setTimeout(release, Math.max(60, (endTime - ctx.currentTime) * 1000 + 260));
 }
 
 /**
@@ -146,6 +163,7 @@ export function blip({
   amp.gain.exponentialRampToValueAtTime(Math.max(0.0002, gain), t + attack);
   amp.gain.exponentialRampToValueAtTime(0.0001, t + dur);
 
+  const extras = [amp];
   osc.connect(amp);
   amp.connect(dry);
   if (send > 0) {
@@ -153,11 +171,12 @@ export function blip({
     s.gain.value = send;
     amp.connect(s);
     s.connect(echoSend);
+    extras.push(s);
   }
 
   osc.start(t);
   osc.stop(t + dur + 0.02);
-  trackVoice(osc, t + dur);
+  trackVoice(osc, t + dur, extras);
 }
 
 /** Gefiltertes Rauschen — Treffer, Zischen, Manöver. */
@@ -185,6 +204,7 @@ export function noise({
   amp.gain.exponentialRampToValueAtTime(Math.max(0.0002, gain), t + 0.005);
   amp.gain.exponentialRampToValueAtTime(0.0001, t + dur);
 
+  const extras = [filter, amp];
   src.connect(filter);
   filter.connect(amp);
   amp.connect(dry);
@@ -193,11 +213,12 @@ export function noise({
     s.gain.value = send;
     amp.connect(s);
     s.connect(echoSend);
+    extras.push(s);
   }
 
   src.start(t, Math.max(0, offset), dur + 0.05);
   src.stop(t + dur + 0.05);
-  trackVoice(src, t + dur);
+  trackVoice(src, t + dur, extras);
 }
 
 /** Tiefer Bauchschlag — Einschläge, Detonationen, Rumpftreffer. */

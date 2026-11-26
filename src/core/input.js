@@ -1,13 +1,12 @@
 /**
  * Eingabe für Touch (führend) und Tastatur (Zweitweg).
  *
- * Gegenüber dem Prototyp behoben:
- * - `touchcancel` wurde nicht behandelt. Ein eingehender Anruf oder eine
- *   Systemgeste ließ den Joystick aktiv stehen, und die Figur lief bis zum
- *   Tod in eine Richtung weiter. Auf Mobilgeräten passiert das regelmäßig.
- * - `e.key` wurde ungefiltert als Schlüssel benutzt; bei gehaltener
- *   Umschalttaste liefert der Browser 'W' statt 'w' und die Steuerung setzte aus.
+ * Floating Joystick: Wandert der Daumen über den Maximalradius hinaus, zieht
+ * der Anker sanft nach — schnelle Kehrtwenden brauchen dadurch keinen langen
+ * Rückweg über den Bildschirm.
  */
+
+import { state, SCREEN } from './state.js';
 
 export const input = {
   keys: Object.create(null),
@@ -15,7 +14,7 @@ export const input = {
   dash: false,
 };
 
-const JOY_MAX_DIST = 50;
+const JOY_MAX_DIST = 48;
 
 let controlsEl = null;
 let stickBase = null;
@@ -80,8 +79,21 @@ function updateJoystickVector(cx, cy) {
   const dist = Math.hypot(dx, dy);
 
   if (dist > JOY_MAX_DIST) {
-    dx = (dx / dist) * JOY_MAX_DIST;
-    dy = (dy / dist) * JOY_MAX_DIST;
+    // Floating Joystick: Anker zieht nach, damit Richtungswechsel sofort greifen.
+    const nx = dx / dist;
+    const ny = dy / dist;
+    input.joystick.originX = cx - nx * JOY_MAX_DIST;
+    input.joystick.originY = cy - ny * JOY_MAX_DIST;
+    dx = nx * JOY_MAX_DIST;
+    dy = ny * JOY_MAX_DIST;
+    if (stickBase) {
+      stickBase.style.left = `${input.joystick.originX}px`;
+      stickBase.style.top = `${input.joystick.originY}px`;
+    }
+    if (stickKnob) {
+      stickKnob.style.left = `${input.joystick.originX}px`;
+      stickKnob.style.top = `${input.joystick.originY}px`;
+    }
   }
 
   input.joystick.x = dx / JOY_MAX_DIST;
@@ -97,22 +109,41 @@ function releaseJoystick() {
   removeJoystickVisual();
 }
 
-export function initInput({ controls, dashButton, pauseButton, onPause }) {
+function isTypingTarget(target) {
+  if (!target) return false;
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || target.isContentEditable;
+}
+
+export function initInput({ controls, dashButton, pauseButton, onPause, onKeyShortcut }) {
   controlsEl = controls;
 
-  // Die Pausentaste sitzt inzwischen in der HUD-Zeile, also außerhalb der
-  // Steuerfläche. Der Riegel bleibt: Er kostet nichts und schützt davor, dass
-  // eine spätere Umgruppierung wieder einen Joystick unter der Taste erzeugt.
   pauseButton?.addEventListener('touchstart', (e) => e.stopPropagation(), { passive: true });
 
   window.addEventListener('keydown', (e) => {
     const key = e.key.toLowerCase();
-    input.keys[key] = true;
-    if (e.code === 'Space') {
-      input.dash = true;
-      e.preventDefault();
+
+    // In Textfeldern (z. B. Rufzeichen) darf die Spielsteuerung keine Tasten schlucken.
+    if (isTypingTarget(e.target)) return;
+
+    if (state.screen === SCREEN.PLAY && !state.paused) {
+      input.keys[key] = true;
+      if (e.code === 'Space') {
+        input.dash = true;
+        e.preventDefault();
+      }
+      if (!e.repeat && (key === 'escape' || key === 'p')) {
+        onPause?.();
+      }
+      return;
     }
-    if (key === 'escape' || key === 'p') onPause?.();
+
+    if (state.screen === SCREEN.PAUSE && !e.repeat && (key === 'escape' || key === 'p')) {
+      onPause?.();
+      return;
+    }
+
+    if (!e.repeat) onKeyShortcut?.(key, e);
   });
 
   window.addEventListener('keyup', (e) => {
@@ -144,8 +175,10 @@ export function initInput({ controls, dashButton, pauseButton, onPause }) {
   controls.addEventListener(
     'touchstart',
     (e) => {
+      // Überall außerhalb des Manöver-Knopfs darf der Joystick ansetzen —
+      // damit funktioniert Einhand-, Zweihand- und Linkshänder-Bedienung gleich gut.
       for (const t of e.changedTouches) {
-        if (t.clientX < window.innerWidth / 2 && !input.joystick.active) {
+        if (!input.joystick.active) {
           input.joystick.id = t.identifier;
           input.joystick.active = true;
           input.joystick.originX = t.clientX;

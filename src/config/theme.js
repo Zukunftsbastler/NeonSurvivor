@@ -9,7 +9,7 @@
  * dadurch trägt sie Bedeutung, statt nur laut zu sein.
  */
 
-export const PALETTE = {
+const STANDARD_PALETTE = {
   /** Schirmhintergrund. */
   screen: '#02070a',
   /** Rasterringe und Peilstriche. */
@@ -28,6 +28,26 @@ export const PALETTE = {
   chrome: '#5f8f7c',
 };
 
+const COLORBLIND_PALETTE = {
+  screen: '#02070d',
+  grid: '#0d2638',
+  gridMajor: '#18425e',
+  system: '#4de8ff',
+  contact: '#ffd166',
+  salvage: '#e8faff',
+  alarm: '#ff4d94',
+  chrome: '#739bb5',
+};
+
+export const PALETTE = { ...STANDARD_PALETTE };
+
+export function applyColorblindPalette(enabled) {
+  Object.assign(PALETTE, enabled ? COLORBLIND_PALETTE : STANDARD_PALETTE);
+  if (typeof document !== 'undefined') {
+    document.body?.classList.toggle('is-colorblind', !!enabled);
+  }
+}
+
 /** Anzeigename. Eine Zeile — bewusst leicht austauschbar. */
 export const TITLE = 'SEEGANG';
 export const SUBTITLE = 'Radarwache — Hafenrevier';
@@ -35,8 +55,6 @@ export const SUBTITLE = 'Radarwache — Hafenrevier';
 /**
  * Schriften. Bewusst systemeigen: kein externer Font-Request, also
  * keine Drittlandübermittlung und kein blockierender Ladepfad auf Mobilfunk.
- * Zahlen laufen in Monospace — HUD-Werte sollen wie Messdaten lesen, nicht
- * wie Dekoration.
  */
 export const FONT_UI =
   'ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace';
@@ -45,8 +63,6 @@ export const FONT_UI =
 export const SWEEP_PERIOD_MS = 3400;
 
 /**
- * Kontakte außerhalb des Sweeps bleiben sichtbar, nur gedämpft. Vollständiges
- * Ausblenden wäre auf einem 5-Zoll-Display unfair — die Spannung entsteht aus
- * dem Helligkeitsunterschied, nicht aus fehlender Information.
+ * Kontakte außerhalb des Sweeps bleiben sichtbar, nur gedämpft.
  */
 export const SWEEP_MIN_ALPHA = 0.42;

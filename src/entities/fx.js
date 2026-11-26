@@ -16,6 +16,7 @@
 
 import { PALETTE, FONT_UI } from '../config/theme.js';
 import { world } from '../core/world.js';
+import { settings } from '../core/settings.js';
 import { drawGlow } from '../render/glow.js';
 
 const MAX_PARTICLES = 320;
@@ -165,6 +166,7 @@ export function spawnParticles(x, y, count, color, speedScale = 1) {
  * Betrag aufaddiert statt eine zweite anzulegen.
  */
 export function spawnDamageNumber(x, y, amount, color = PALETTE.salvage, owner = null) {
+  if (!settings.damageNumbers) return;
   if (owner) {
     for (const p of popups) {
       if (p.active && p.owner === owner) {

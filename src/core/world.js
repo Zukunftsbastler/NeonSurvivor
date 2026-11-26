@@ -26,6 +26,8 @@ export const world = {
   drones: [],
   mines: [],
   beacons: [],
+  /** Gegnerische Seeminen (jeden Frame geprüft statt im 250-ms-Zonen-Takt). */
+  enemyMines: [],
 
   /**
    * Ein aktives Funkfeuer zieht Kontakte auf sich statt auf den Spieler.
@@ -84,6 +86,7 @@ export function clearWorld() {
   world.drones.length = 0;
   world.mines.length = 0;
   world.beacons.length = 0;
+  world.enemyMines.length = 0;
   world.decoy = null;
   world.smokeUntil = 0;
   world.jammed = 0;

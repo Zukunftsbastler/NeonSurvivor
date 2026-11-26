@@ -6,33 +6,53 @@ import { drawGlow } from '../render/glow.js';
 import { spawnParticles, spawnDamageNumber, spawnLabel } from './fx.js';
 import { Orb, spawnZone } from './orb.js';
 import { EnemyBullet } from './bullet.js';
+import { EnemyMine } from './allies.js';
 import { hitStop, shake, ring, flash } from '../render/juice.js';
 import { sfxKill, sfxKillElite, sfxComboStep } from '../audio/sfx.js';
 import { vibrate } from '../core/settings.js';
+import { enemyGrid } from '../systems/spatial.js';
+import { resolveCorrosionTick } from '../systems/combat.js';
+import { noteDealt, noteKill } from '../systems/ledger.js';
 import {
   ENEMY_TYPES, BEHAVIOR, SHAPE, TRAITS, TRAIT_LIST, traitCountFor,
   ELITE_CHANCE, ELITE_HP_MULT, ELITE_SIZE_MULT, ELITE_XP_MULT, ELITE_TRAIT_MINUTE,
   enemySpeedFactor, CONTACT_COOLDOWN_FRAMES, CONTACT_KNOCKBACK,
   RANK_INTERVAL_S, MAX_RANK, rankSpeedMult, rankDamageMult, rankArmor,
-  rankFireMult, rankXpMult, TRAIT_DRAW_BUDGET, MAX_ENEMY_SHOTS,
+  rankFireMult, rankXpMult, MAX_ENEMY_SHOTS,
 } from '../config/enemies.js';
-import { VEREISUNG_SLOW, KORROSION_TICK_FRAMES, KORROSION_TICK_SHARE } from '../config/weapons.js';
+import { VEREISUNG_SLOW, KORROSION_TICK_FRAMES } from '../config/weapons.js';
+
+const nearbyBuf = [];
+let onBossDefeated = null;
+
+export function setBossDefeatedHandler(fn) {
+  onBossDefeated = fn;
+}
+
+/** Sublineare Schadensskalierung: verhindert frustrierende Spätspiel-One-Shots. */
+function enemyDamageScale(mult) {
+  return Math.pow(Math.max(1, mult), 0.72);
+}
 
 export class Enemy {
-  constructor(typeId, spawnAt = null, generation = 0) {
-    const def = ENEMY_TYPES[typeId] ?? ENEMY_TYPES.kontakt;
+  constructor(typeId, spawnAt = null, generation = 0, customDef = null) {
+    const def = customDef ?? ENEMY_TYPES[typeId] ?? ENEMY_TYPES.kontakt;
     this.def = def;
     this.type = def.id;
     this.behavior = def.behavior;
     this.shape = def.shape;
     this.generation = generation;
+    this.isBoss = def.behavior === BEHAVIOR.BOSS;
+    this.isConvoy = false;
+    this.convoyTarget = null;
+    this.enteredScreen = false;
 
     if (spawnAt) {
       this.x = spawnAt.x;
       this.y = spawnAt.y;
     } else {
       const edge = Math.floor(Math.random() * 4);
-      const m = 34;
+      const m = this.isBoss ? 48 : 34;
       if (edge === 0) { this.x = Math.random() * world.width; this.y = -m; }
       else if (edge === 1) { this.x = world.width + m; this.y = Math.random() * world.height; }
       else if (edge === 2) { this.x = Math.random() * world.width; this.y = world.height + m; }
@@ -42,15 +62,20 @@ export class Enemy {
     const mult = state.difficultyMultiplier;
     const minutes = state.elapsedTime / 60;
     const genScale = Math.pow(0.55, generation);
+    const dmgScale = enemyDamageScale(mult);
 
-    this.maxHp = def.hp * mult * genScale;
+    this.maxHp = def.hp * (this.isBoss ? Math.pow(mult, 0.85) : mult) * genScale;
     this.hp = this.maxHp;
     this.baseSpeed = def.speed * enemySpeedFactor(mult);
-    this.damage = def.damage * mult;
-    this.xpValue = Math.floor(10 * mult * genScale);
-    this.radius = def.size * Math.min(1.5, 1 + (mult - 1) * 0.08) * Math.pow(0.7, generation);
+    this.damage = def.damage * dmgScale;
+    this.xpValue = this.isBoss
+      ? Math.floor(90 * mult)
+      : Math.floor(10 * mult * genScale);
+    this.radius = this.isBoss
+      ? def.size
+      : def.size * Math.min(1.5, 1 + (mult - 1) * 0.08) * Math.pow(0.7, generation);
 
-    this.isElite = generation === 0 && Math.random() < ELITE_CHANCE;
+    this.isElite = !this.isBoss && generation === 0 && Math.random() < ELITE_CHANCE;
     if (this.isElite) {
       this.hp *= ELITE_HP_MULT;
       this.maxHp *= ELITE_HP_MULT;
@@ -59,7 +84,7 @@ export class Enemy {
     }
 
     this.traits = [];
-    if (generation === 0 && (!this.isElite || minutes >= ELITE_TRAIT_MINUTE)) {
+    if (!this.isBoss && generation === 0 && (!this.isElite || minutes >= ELITE_TRAIT_MINUTE)) {
       this.assignTraits(minutes);
     }
 
@@ -70,27 +95,28 @@ export class Enemy {
     this.corrosionDamage = 0;
     this.contactCd = 0;
 
-    /** Gefechtserfahrung: Sekunden auf dem Schirm und daraus die Stufe. */
     this.ageS = 0;
     this.rank = 0;
 
     this.phase = Math.random() * Math.PI * 2;
     this.orbitDir = Math.random() < 0.5 ? 1 : -1;
     this.orbitRadius = def.orbitRadius ?? 0;
-    this.lastShotAt = clock.now + Math.random() * 1200;
-    this.lastActionAt = clock.now + Math.random() * 900;
+    this.lastShotAt = clock.now + (this.isBoss ? 1400 : Math.random() * 1200);
+    this.lastActionAt = clock.now + (this.isBoss ? 4000 : Math.random() * 900);
+    this.bossStep = 0;
     this.spin = 0;
     this.heading = 0;
     this.paint = 1;
-    /** Vom Schleppanker gebremst (Frames). */
     this.dragged = 0;
-    /** Vom Suchscheinwerfer aufgedeckt (Frames). */
     this.revealed = 0;
     this.partner = null;
     this.chargeState = 'ruhe';
-    this.chargeUntil = 0;
+    // Verzögerter Start verhindert, dass Rammer außerhalb des Bildschirms aufladen.
+    this.chargeUntil = clock.now + 1300;
     this.chargeVector = null;
     this.phased = false;
+    /** Für visuelle Heillinien des Bergungsschiffs. */
+    this.mendLinks = [];
   }
 
   assignTraits(minutes) {
@@ -127,11 +153,25 @@ export class Enemy {
     return this.freezeTimer > 0;
   }
 
-  /**
-   * Schadensfaktor aus Panzerung, Merkmalen und Phase.
-   * Wird ausschließlich von `systems/damage.js` aufgerufen — dadurch bleibt
-   * die Regel an einer Stelle statt über Waffen und Zonen verteilt.
-   */
+  isOnScreen(pad = 12) {
+    return (
+      this.x >= pad &&
+      this.x <= world.width - pad &&
+      this.y >= pad &&
+      this.y <= world.height - pad
+    );
+  }
+
+  /** Hält Standoff-Gegner und Bosse im sichtbaren Spielfeld (wichtig auf Smartphones). */
+  clampInsideViewport(pad = 22) {
+    if (!this.enteredScreen) {
+      if (this.isOnScreen(pad)) this.enteredScreen = true;
+      return;
+    }
+    this.x = Math.max(pad, Math.min(world.width - pad, this.x));
+    this.y = Math.max(pad, Math.min(world.height - pad, this.y));
+  }
+
   resistance(tags) {
     if (this.phased) return 0.15;
 
@@ -142,12 +182,21 @@ export class Enemy {
     return Math.max(0.25, factor);
   }
 
-  /** Zielpunkt: Funkfeuer schlägt den Spieler, Nebelwand macht orientierungslos. */
+  /** Zielpunkt: nächstgelegenes Funkfeuer schlägt den Spieler, Nebelwand streut. */
   targetPoint() {
     const p = world.player;
-    if (world.decoy) {
-      const d = Math.hypot(world.decoy.x - this.x, world.decoy.y - this.y);
-      if (d < world.decoy.radius) return world.decoy;
+    if (world.beacons.length) {
+      let best = null;
+      let bestD = Infinity;
+      for (const b of world.beacons) {
+        if (b.dead) continue;
+        const d = Math.hypot(b.x - this.x, b.y - this.y);
+        if (d < b.radius && d < bestD) {
+          bestD = d;
+          best = b;
+        }
+      }
+      if (best) return best;
     }
     if (clock.now < world.smokeUntil) {
       return { x: p.x + Math.cos(this.phase) * 220, y: p.y + Math.sin(this.phase) * 220 };
@@ -159,20 +208,22 @@ export class Enemy {
     const p = world.player;
     if (!p) return;
 
-    this.ageS += dtMs / 1000;
-    const wantRank = Math.min(MAX_RANK, Math.floor(this.ageS / RANK_INTERVAL_S));
-    if (wantRank > this.rank) this.promote(wantRank);
+    if (!this.isBoss && !this.isConvoy) {
+      this.ageS += dtMs / 1000;
+      const wantRank = Math.min(MAX_RANK, Math.floor(this.ageS / RANK_INTERVAL_S));
+      if (wantRank > this.rank) this.promote(wantRank);
+    }
 
     let speed = this.baseSpeed * state.mods.enemySpeed * rankSpeedMult(this.rank);
 
     if (this.freezeTimer > 0) {
       this.freezeTimer -= ts;
-      speed *= VEREISUNG_SLOW;
+      speed *= this.isBoss ? 0.7 : VEREISUNG_SLOW;
       if (Math.random() < 0.06) spawnParticles(this.x, this.y, 1, '#9fe8ff', 0.4);
     }
     if (this.dragged > 0) {
       this.dragged -= ts;
-      speed *= 0.55;
+      speed *= this.isBoss ? 0.78 : 0.55;
     }
     if (this.revealed > 0) this.revealed -= ts;
 
@@ -181,13 +232,14 @@ export class Enemy {
       this.corrosionTick += ts;
       if (this.corrosionTick >= KORROSION_TICK_FRAMES) {
         this.corrosionTick = 0;
-        this.takeDamage(this.corrosionDamage * KORROSION_TICK_SHARE, '#b6ff5c');
+        resolveCorrosionTick(this);
         if (this.dead) return;
       }
     }
 
     this.spin += ts * 0.06;
     this.phase += ts * 0.04;
+    if (this.mendLinks.length) this.mendLinks.length = 0;
 
     this.runBehavior(this.targetPoint(), speed, ts, dtMs);
 
@@ -206,6 +258,12 @@ export class Enemy {
 
   runBehavior(target, speed, ts, dtMs) {
     switch (this.behavior) {
+      case BEHAVIOR.BOSS:
+        this.runBoss(target, speed, ts);
+        break;
+      case BEHAVIOR.KONVOI:
+        this.runConvoy(speed, ts);
+        break;
       case BEHAVIOR.SCHUETZE:
         this.moveStandoff(target, speed, ts, this.def.standoff);
         this.tryShoot(target);
@@ -246,30 +304,111 @@ export class Enemy {
 
   // --- Bewegungsmuster ----------------------------------------------------
 
+  runConvoy(speed, ts) {
+    if (!this.convoyTarget) {
+      this.dead = true;
+      return;
+    }
+    const dx = this.convoyTarget.x - this.x;
+    const dy = this.convoyTarget.y - this.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 18) {
+      // Unabgefangen entkommen — kein Tod mit Beute, einfach weg.
+      this.escaped = true;
+      this.dead = true;
+      return;
+    }
+    this.heading = Math.atan2(dy, dx);
+    this.x += (dx / dist) * speed * ts;
+    this.y += (dy / dist) * speed * ts;
+  }
+
+  runBoss(target, speed, ts) {
+    const want = Math.min(230, Math.min(world.width, world.height) * 0.38);
+    this.moveStandoff(target, speed, ts, want);
+    this.clampInsideViewport(this.radius + 14);
+
+    const now = clock.now;
+    const d = this.def;
+    const dmgScale = enemyDamageScale(state.difficultyMultiplier);
+
+    // Wechsel zwischen Fächer-Salve und gezieltem Dreifachstoß.
+    if (now - this.lastShotAt >= d.fireIntervalMs) {
+      this.lastShotAt = now;
+      this.bossStep++;
+
+      const base = Math.atan2(target.y - this.y, target.x - this.x);
+      const shotDmg = d.shotDamage * dmgScale;
+
+      if (this.bossStep % 2 === 1) {
+        const n = d.radialCount;
+        const twist = (this.bossStep * 0.35) % (Math.PI * 2);
+        for (let i = 0; i < n; i++) {
+          if (world.enemyBullets.length >= MAX_ENEMY_SHOTS + 16) break;
+          const a = twist + (i / n) * Math.PI * 2;
+          world.enemyBullets.push(new EnemyBullet(this.x, this.y, a, d.shotSpeed, shotDmg));
+        }
+      } else {
+        for (let i = -2; i <= 2; i++) {
+          if (world.enemyBullets.length >= MAX_ENEMY_SHOTS + 16) break;
+          world.enemyBullets.push(
+            new EnemyBullet(this.x, this.y, base + i * 0.14, d.shotSpeed * 1.15, shotDmg),
+          );
+        }
+      }
+    }
+
+    // Eskorte & Minen in größeren Abständen.
+    if (now - this.lastActionAt >= d.escortIntervalMs) {
+      this.lastActionAt = now;
+      if (world.enemies.length < 95) {
+        for (let i = 0; i < d.escortCount; i++) {
+          const a = Math.random() * Math.PI * 2;
+          world.enemies.push(
+            new Enemy(d.escortType, {
+              x: this.x + Math.cos(a) * (this.radius + 16),
+              y: this.y + Math.sin(a) * (this.radius + 16),
+            }, 1),
+          );
+        }
+      }
+      if (d.dropsMines && world.enemyMines.length < 18) {
+        for (let i = 0; i < 2; i++) {
+          const a = Math.random() * Math.PI * 2;
+          world.enemyMines.push(
+            new EnemyMine(this.x + Math.cos(a) * 48, this.y + Math.sin(a) * 48, 34, 16 * dmgScale),
+          );
+        }
+      }
+    }
+  }
+
   moveChase(target, speed, ts) {
     const angle = Math.atan2(target.y - this.y, target.x - this.x);
     this.heading = angle;
 
-    // „Flink" weicht seitlich aus, statt stur geradeaus zu laufen.
     const wobble = this.hasTrait('flink') ? Math.sin(this.phase * 3) * 0.5 : 0;
     this.x += Math.cos(angle + wobble) * speed * ts;
     this.y += Math.sin(angle + wobble) * speed * ts;
   }
 
   moveStandoff(target, speed, ts, want) {
+    // Abstand auf kleinen Smartphone-Bildschirmen sanft begrenzen.
+    const maxWant = Math.min(want, Math.min(world.width, world.height) * 0.44);
     const dx = target.x - this.x;
     const dy = target.y - this.y;
     const dist = Math.hypot(dx, dy) || 1;
     this.heading = Math.atan2(dy, dx);
 
     let dir = 0;
-    if (dist > want + 30) dir = 1;
-    else if (dist < want - 30) dir = -1;
+    if (dist > maxWant + 28) dir = 1;
+    else if (dist < maxWant - 28) dir = -1;
 
     this.x += (dx / dist) * speed * dir * ts;
     this.y += (dy / dist) * speed * dir * ts;
     this.x += (-dy / dist) * speed * 0.35 * this.orbitDir * ts;
     this.y += (dx / dist) * speed * 0.35 * this.orbitDir * ts;
+    this.clampInsideViewport(18);
   }
 
   moveOrbit(target, speed, ts, dtMs) {
@@ -297,13 +436,13 @@ export class Enemy {
     this.heading = Math.atan2(toY, toX);
   }
 
-  /** Rammer: aufladen (sichtbar), stürmen, erholen. */
+  /** Rammer: lädt erst im sichtbaren Bereich auf, stürmt, erholt sich. */
   runCharge(target, speed, ts) {
     const d = this.def;
 
     if (this.chargeState === 'ruhe') {
-      this.moveChase(target, speed * 0.6, ts);
-      if (clock.now > this.chargeUntil) {
+      this.moveChase(target, speed * 0.75, ts);
+      if (clock.now > this.chargeUntil && this.isOnScreen(20)) {
         this.chargeState = 'laden';
         this.chargeUntil = clock.now + d.windupMs;
       }
@@ -329,7 +468,6 @@ export class Enemy {
     }
   }
 
-  /** Geist: getaktet unverwundbar — berechenbar, nicht willkürlich. */
   movePhase(target, speed, ts) {
     const d = this.def;
     const cycle = d.phaseMs + d.solidMs;
@@ -353,18 +491,25 @@ export class Enemy {
     const dx = this.x - p.x;
     const dy = this.y - p.y;
     const d = Math.hypot(dx, dy) || 1;
-    if (d > 260) return;
+    if (d > 260 || d < this.radius + p.radius) return;
     const f = (TRAITS.magnetisch.pull * dtMs) / 1000;
     p.x += (dx / d) * f;
     p.y += (dy / d) * f;
+    p.clampToBounds();
   }
 
   mendNearby(dtMs) {
     const rate = this.def.mendPerSecond * (dtMs / 1000);
-    for (const e of world.enemies) {
-      if (e === this || e.dead) continue;
-      if (Math.hypot(e.x - this.x, e.y - this.y) > this.def.mendRadius) continue;
+    const r = this.def.mendRadius;
+    const r2 = r * r;
+    const list = enemyGrid.query(this.x, this.y, r, nearbyBuf);
+    for (const e of list) {
+      if (e === this || e.dead || e.hp >= e.maxHp) continue;
+      const dx = e.x - this.x;
+      const dy = e.y - this.y;
+      if (dx * dx + dy * dy > r2) continue;
       e.hp = Math.min(e.maxHp, e.hp + e.maxHp * rate);
+      if (this.mendLinks.length < 4) this.mendLinks.push(e);
     }
   }
 
@@ -373,7 +518,6 @@ export class Enemy {
     if (now - this.lastShotAt < this.def.fireIntervalMs * rankFireMult(this.rank)) return;
     if (this.frozen) return;
 
-    // Deckel: Ältestes Projektil weicht, statt den Schirm zuzupflastern.
     if (world.enemyBullets.length >= MAX_ENEMY_SHOTS) {
       const oldest = world.enemyBullets.find((b) => !b.dead && !b.reflected);
       if (oldest) oldest.dead = true;
@@ -383,8 +527,10 @@ export class Enemy {
     this.lastShotAt = now;
     const angle = Math.atan2(target.y - this.y, target.x - this.x);
     world.enemyBullets.push(
-      new EnemyBullet(this.x, this.y, angle, this.def.shotSpeed,
-        this.def.shotDamage * state.difficultyMultiplier * rankDamageMult(this.rank)),
+      new EnemyBullet(
+        this.x, this.y, angle, this.def.shotSpeed,
+        this.def.shotDamage * enemyDamageScale(state.difficultyMultiplier) * rankDamageMult(this.rank),
+      ),
     );
   }
 
@@ -394,18 +540,9 @@ export class Enemy {
     if (this.frozen) return;
     this.lastActionAt = now;
 
-    const damage = this.def.mineDamage * state.difficultyMultiplier;
-
-    // Gegnerminen sind Zonen: Sie nutzen dieselbe Maschinerie wie unsere
-    // Wolken und brauchen keinen eigenen Objekttyp.
-    spawnZone(this.x, this.y, this.def.mineRadius, 300, PALETTE.alarm, (zone) => {
-      const p = world.player;
-      if (!p || p.invulnerable) return;
-      if (Math.hypot(p.x - zone.x, p.y - zone.y) > zone.radius * 0.55) return;
-      zone.dead = true;
-      p.takeDamage(damage, 'Seemine (Kontakt)');
-      spawnParticles(zone.x, zone.y, 10, PALETTE.alarm, 1.6);
-    });
+    if (world.enemyMines.length >= 20) world.enemyMines.shift();
+    const damage = this.def.mineDamage * enemyDamageScale(state.difficultyMultiplier);
+    world.enemyMines.push(new EnemyMine(this.x, this.y, this.def.mineRadius * 0.55, damage));
   }
 
   tryLaunch() {
@@ -429,7 +566,7 @@ export class Enemy {
 
     this.contactCd = CONTACT_COOLDOWN_FRAMES;
 
-    if (!this.hasTrait('schwer')) {
+    if (!this.isBoss && !this.hasTrait('schwer')) {
       const angle = Math.atan2(this.y - p.y, this.x - p.x);
       this.x += Math.cos(angle) * CONTACT_KNOCKBACK;
       this.y += Math.sin(angle) * CONTACT_KNOCKBACK;
@@ -437,14 +574,12 @@ export class Enemy {
 
     if (!p.invulnerable) p.takeDamage(this.damage * rankDamageMult(this.rank), this.def.name);
 
-    // Ein Sturmlauf ist nach dem Einschlag verausgabt.
     if (this.chargeState === 'sturm') {
       this.chargeState = 'ruhe';
       this.chargeUntil = clock.now + this.def.restMs;
     }
   }
 
-  /** Wendet Schaden an. Verstärkung und Widerstand sind bereits verrechnet. */
   takeDamage(amount, tint = PALETTE.salvage) {
     if (this.dead) return;
 
@@ -453,8 +588,15 @@ export class Enemy {
 
     const coupled = this.traits.find((t) => t.id === 'gekoppelt');
     if (coupled && this.partner && !this.partner.dead && amount > 0) {
-      this.partner.hp -= amount * coupled.shareRatio;
-      if (this.partner.hp <= 0) this.partner.die();
+      const shared = amount * coupled.shareRatio;
+      const before = this.partner.hp;
+      this.partner.hp -= shared;
+      spawnDamageNumber(this.partner.x, this.partner.y - this.partner.radius - 4, shared, tint, this.partner);
+      noteDealt('Gekoppelt', Math.min(shared, Math.max(0, before)));
+      if (this.partner.hp <= 0) {
+        noteKill('Gekoppelt');
+        this.partner.die();
+      }
     }
 
     if (this.hp <= 0) this.die();
@@ -464,7 +606,27 @@ export class Enemy {
     if (this.dead) return;
     this.dead = true;
 
-    if (this.isElite) {
+    if (this.isBoss) {
+      spawnParticles(this.x, this.y, 32, PALETTE.alarm, 2.5);
+      spawnParticles(this.x, this.y, 20, PALETTE.salvage, 2.2);
+      hitStop(120);
+      shake(16);
+      ring(this.x, this.y, this.radius, this.radius + 260, PALETTE.alarm, 720, 5);
+      ring(this.x, this.y, this.radius, this.radius + 170, PALETTE.salvage, 560, 3);
+      flash(PALETTE.salvage, 0.28, 280);
+      sfxKillElite();
+      vibrate([30, 50, 70]);
+
+      // Streut mehrere reiche Signale statt eines einzelnen Orbs.
+      const piece = Math.max(12, Math.floor(this.xpValue / 6));
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2;
+        world.orbs.push(new Orb(this.x + Math.cos(a) * 24, this.y + Math.sin(a) * 24, piece));
+      }
+
+      if (state.boss === this) state.boss = null;
+      onBossDefeated?.(this);
+    } else if (this.isElite) {
       spawnParticles(this.x, this.y, 14, PALETTE.alarm, 1.8);
       hitStop(85);
       shake(9);
@@ -472,28 +634,32 @@ export class Enemy {
       flash(PALETTE.alarm, 0.14, 130);
       sfxKillElite();
       vibrate(35);
+      world.orbs.push(new Orb(this.x, this.y, this.xpValue));
     } else {
       spawnParticles(this.x, this.y, 5, this.color(), 1);
       ring(this.x, this.y, this.radius * 0.6, this.radius + 16, this.color(), 210, 2);
       sfxKill();
+      world.orbs.push(new Orb(this.x, this.y, this.xpValue));
     }
 
     if (this.hasTrait('verstrahlt')) {
       const dmg = this.maxHp * 0.08;
       spawnZone(this.x, this.y, 70, 150, '#b6ff5c', (zone) => {
-        for (const e of world.enemies) {
+        const near = enemyGrid.query(zone.x, zone.y, zone.radius, nearbyBuf);
+        const r2 = zone.radius * zone.radius;
+        for (const e of near) {
           if (e.dead) continue;
-          if (Math.hypot(e.x - zone.x, e.y - zone.y) > zone.radius) continue;
+          const dx = e.x - zone.x;
+          const dy = e.y - zone.y;
+          if (dx * dx + dy * dy > r2) continue;
           e.corrosionTimer = Math.max(e.corrosionTimer, 90);
           e.corrosionDamage = Math.max(e.corrosionDamage, dmg);
         }
       });
     }
 
-    world.orbs.push(new Orb(this.x, this.y, this.xpValue));
-
     const before = Math.floor(state.combo);
-    state.combo = Math.min(10, state.combo + 0.08);
+    state.combo = Math.min(10, state.combo + (this.isBoss ? 1.0 : 0.08));
     const after = Math.floor(state.combo);
     if (after > before && after >= 2 && world.player) {
       spawnLabel(world.player.x, world.player.y - 46, `FOLGE ×${after}`, PALETTE.salvage);
@@ -517,7 +683,8 @@ export class Enemy {
   }
 
   color() {
-    if (this.isElite) return PALETTE.alarm;
+    if (this.isBoss || this.isElite) return PALETTE.alarm;
+    if (this.isConvoy) return PALETTE.salvage;
     if (this.frozen) return '#9fe8ff';
     if (this.chargeState === 'laden') return PALETTE.alarm;
     return PALETTE.contact;
@@ -526,19 +693,41 @@ export class Enemy {
   draw(ctx, withTraits = true) {
     const submerged = this.hasTrait('getaucht') && this.paint < 0.25 && this.revealed <= 0;
     let alpha = SWEEP_MIN_ALPHA + (1 - SWEEP_MIN_ALPHA) * this.paint;
+    if (this.isBoss) alpha = Math.max(0.85, alpha);
     if (submerged) alpha *= 0.35;
     if (this.phased) alpha *= 0.4;
 
     const col = this.color();
 
-    // Die Trosse zum Partner liegt außerhalb der Objekttransformation.
-    if (withTraits && this.hasTrait('gekoppelt') && this.partner && !this.partner.dead) {
+    // Trosse nur EINMAL pro Paar zeichnen (deterministische Ordnung nach Koordinate).
+    if (
+      withTraits &&
+      this.hasTrait('gekoppelt') &&
+      this.partner &&
+      !this.partner.dead &&
+      (this.x < this.partner.x || (this.x === this.partner.x && this.y < this.partner.y))
+    ) {
       ctx.strokeStyle = col;
-      ctx.globalAlpha = alpha * 0.4;
-      ctx.lineWidth = 1;
+      ctx.globalAlpha = alpha * 0.45;
+      ctx.lineWidth = 1.2;
       ctx.beginPath();
       ctx.moveTo(this.x, this.y);
       ctx.lineTo(this.partner.x, this.partner.y);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+
+    // Heillinien des Bergungsschiffs.
+    if (this.mendLinks.length) {
+      ctx.strokeStyle = PALETTE.system;
+      ctx.globalAlpha = alpha * 0.38;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      for (const ally of this.mendLinks) {
+        if (ally.dead) continue;
+        ctx.moveTo(this.x, this.y);
+        ctx.lineTo(ally.x, ally.y);
+      }
       ctx.stroke();
       ctx.globalAlpha = 1;
     }
@@ -547,7 +736,40 @@ export class Enemy {
     ctx.translate(this.x, this.y);
     ctx.globalAlpha = alpha;
 
-    drawGlow(ctx, col, this.radius * 1.7, 0, 0, this.isElite ? 0.95 : 0.7);
+    // Feld-Telegraphen (Nebelbank, Funkstörer, Bergungsschiff) — sichtbar, bevor sie wirken.
+    if (this.behavior === BEHAVIOR.FELD) {
+      ctx.save();
+      ctx.strokeStyle = PALETTE.chrome;
+      ctx.globalAlpha = alpha * 0.24;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([5, 6]);
+      ctx.beginPath();
+      ctx.arc(0, 0, this.def.fieldRadius, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    } else if (this.behavior === BEHAVIOR.STOERER) {
+      ctx.save();
+      ctx.strokeStyle = PALETTE.alarm;
+      ctx.globalAlpha = alpha * (0.14 + 0.08 * Math.sin(this.phase * 2));
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 5]);
+      ctx.beginPath();
+      ctx.arc(0, 0, this.def.jamRadius, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    } else if (this.behavior === BEHAVIOR.SANITAETER) {
+      ctx.save();
+      ctx.strokeStyle = PALETTE.system;
+      ctx.globalAlpha = alpha * 0.18;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 6]);
+      ctx.beginPath();
+      ctx.arc(0, 0, this.def.mendRadius, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    drawGlow(ctx, col, this.radius * 1.7, 0, 0, this.isBoss ? 1 : this.isElite ? 0.95 : 0.7);
 
     ctx.fillStyle = col;
     ctx.strokeStyle = col;
@@ -555,12 +777,16 @@ export class Enemy {
 
     const oriented =
       this.shape === SHAPE.BUG || this.shape === SHAPE.RUMPF ||
-      this.shape === SHAPE.SPORN || this.shape === SHAPE.LEGER ||
-      this.shape === SHAPE.TRAEGER || this.shape === SHAPE.PHANTOM;
+      this.shape === SHAPE.KEIL || this.shape === SHAPE.SPORN ||
+      this.shape === SHAPE.LEGER || this.shape === SHAPE.TRAEGER ||
+      this.shape === SHAPE.PHANTOM || this.shape === SHAPE.BOSS;
 
+    // save/restore um drawShape, damit interne Rotationen (TURM, SEGMENTE)
+    // weder Merkmale noch Wimpel mitdrehen!
+    ctx.save();
     if (oriented) ctx.rotate(this.heading ?? 0);
     drawShape(ctx, this.shape, this.radius, this.spin, this.phase, this);
-    if (oriented) ctx.rotate(-(this.heading ?? 0));
+    ctx.restore();
 
     if (withTraits) {
       for (const t of this.traits) t.draw?.(ctx, this.radius, this);
@@ -575,17 +801,27 @@ export class Enemy {
       ctx.stroke();
     }
 
-    // Der Rammer kündigt seinen Sturmlauf an — sonst wäre er unfair.
+    // Kompakte Rumpfleiste für große/wichtige Ziele (Elites, Bosse, Konvoi, Flaggschiffe).
+    if ((this.isElite || this.isBoss || this.isConvoy || this.rank >= MAX_RANK) && this.hp < this.maxHp) {
+      const bw = Math.max(24, this.radius * 2.1);
+      const by = this.radius + 8;
+      const ratio = Math.max(0, Math.min(1, this.hp / this.maxHp));
+      ctx.fillStyle = 'rgba(2, 7, 10, 0.75)';
+      ctx.fillRect(-bw / 2, by, bw, 3.5);
+      ctx.fillStyle = this.isConvoy ? PALETTE.salvage : PALETTE.alarm;
+      ctx.fillRect(-bw / 2, by, bw * ratio, 3.5);
+    }
+
     if (this.chargeState === 'laden') {
-      const t = 1 - (this.chargeUntil - clock.now) / this.def.windupMs;
+      const t = Math.max(0, Math.min(1, 1 - (this.chargeUntil - clock.now) / this.def.windupMs));
       ctx.strokeStyle = PALETTE.alarm;
       ctx.lineWidth = 2;
       ctx.globalAlpha = alpha * (0.3 + t * 0.7);
       ctx.beginPath();
       ctx.moveTo(Math.cos(this.heading) * this.radius, Math.sin(this.heading) * this.radius);
       ctx.lineTo(
-        Math.cos(this.heading) * (this.radius + 60 * t),
-        Math.sin(this.heading) * (this.radius + 60 * t),
+        Math.cos(this.heading) * (this.radius + 64 * t),
+        Math.sin(this.heading) * (this.radius + 64 * t),
       );
       ctx.stroke();
     }
@@ -595,12 +831,6 @@ export class Enemy {
   }
 }
 
-/**
- * Wimpel zeigen die Gefechtserfahrung.
- *
- * Signalflaggen sind auf einen Blick zählbar, brauchen keine eigene Farbe und
- * kosten drei Striche — der Spieler liest die Bedrohung, ohne eine Zahl zu lesen.
- */
 function drawPennants(ctx, r, rank, color) {
   ctx.strokeStyle = color;
   ctx.fillStyle = color;
@@ -625,13 +855,36 @@ function drawPennants(ctx, r, rank, color) {
 
 function drawShape(ctx, shape, r, spin, phase, enemy) {
   switch (shape) {
+    case SHAPE.BOSS: {
+      // Großkampfschiff: markante Rumpf-Raute mit Doppelturm und Außenkontur.
+      ctx.beginPath();
+      ctx.moveTo(r * 1.25, 0);
+      ctx.lineTo(r * 0.35, r * 0.65);
+      ctx.lineTo(-r * 1.0, r * 0.55);
+      ctx.lineTo(-r * 1.15, 0);
+      ctx.lineTo(-r * 1.0, -r * 0.55);
+      ctx.lineTo(r * 0.35, -r * 0.65);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      ctx.fillStyle = PALETTE.screen;
+      ctx.beginPath();
+      ctx.arc(r * 0.25, 0, r * 0.24, 0, Math.PI * 2);
+      ctx.arc(-r * 0.4, 0, r * 0.2, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+
     case SHAPE.RUMPF:
       ctx.fillRect(-r, -r * 0.62, r * 2, r * 1.24);
       ctx.fillRect(-r * 0.3, -r, r * 0.6, r * 0.5);
       break;
 
     case SHAPE.KEIL:
-      ctx.rotate(spin * 0.5);
       ctx.beginPath();
       ctx.moveTo(r * 1.5, 0);
       ctx.lineTo(-r * 0.7, r * 0.55);
@@ -693,7 +946,6 @@ function drawShape(ctx, shape, r, spin, phase, enemy) {
     }
 
     case SHAPE.LEGER:
-      // Breiter Heckspiegel mit Ablaufschiene.
       ctx.fillRect(-r * 0.9, -r * 0.5, r * 1.6, r);
       ctx.lineWidth = 1.5;
       ctx.beginPath();
@@ -704,7 +956,6 @@ function drawShape(ctx, shape, r, spin, phase, enemy) {
       break;
 
     case SHAPE.TRAEGER:
-      // Flaches Deck mit seitlichem Aufbau.
       ctx.fillRect(-r, -r * 0.34, r * 2, r * 0.68);
       ctx.fillRect(r * 0.2, -r * 0.9, r * 0.45, r * 0.6);
       ctx.lineWidth = 1;
@@ -715,7 +966,6 @@ function drawShape(ctx, shape, r, spin, phase, enemy) {
       break;
 
     case SHAPE.SPORN:
-      // Überlanger Rammsporn — die Absicht ist der Silhouette anzusehen.
       ctx.beginPath();
       ctx.moveTo(r * 1.8, 0);
       ctx.lineTo(-r * 0.5, r * 0.7);
@@ -754,7 +1004,6 @@ function drawShape(ctx, shape, r, spin, phase, enemy) {
       break;
 
     case SHAPE.PHANTOM: {
-      // Doppelte, versetzte Kontur — wirkt „nicht ganz da".
       ctx.lineWidth = 1.6;
       for (const off of [-1.5, 1.5]) {
         ctx.beginPath();
@@ -784,10 +1033,6 @@ function drawShape(ctx, shape, r, spin, phase, enemy) {
   }
 }
 
-/**
- * Verbindet „gekoppelte" Kontakte paarweise — ein Partner muss erst existieren,
- * deshalb geschieht das nach dem Spawnen statt im Konstruktor.
- */
 export function pairCoupled(list) {
   const singles = list.filter(
     (e) => !e.dead && e.hasTrait('gekoppelt') && (!e.partner || e.partner.dead),
@@ -797,5 +1042,3 @@ export function pairCoupled(list) {
     singles[i + 1].partner = singles[i];
   }
 }
-
-export { TRAIT_DRAW_BUDGET };

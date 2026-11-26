@@ -2,16 +2,13 @@
  * Lokale Bestenliste und lokale Ablage.
  *
  * Datenschutz: Alles bleibt im lokalen Speicher des Browsers. Es gibt keine
- * globale Bestenliste und keinen Server mehr; nichts verlässt das Gerät.
- *
- * Der lokale Speicher hält ausschließlich Funktionsdaten (zuletzt genutztes
- * Rufzeichen, lokale Bestwerte).
+ * globale Bestenliste und keinen Server; nichts verlässt das Gerät.
  */
 
 const LOCAL_SCORES = 'seegang_lokale_bestwerte';
 const LOCAL_NAME = 'seegang_rufzeichen';
+const LOCAL_SHIP = 'seegang_fahrzeug';
 
-/** So viele Fahrten werden aufbewahrt; angezeigt werden die besten zehn. */
 const KEEP_ENTRIES = 50;
 const TOP_N = 10;
 
@@ -40,6 +37,14 @@ export function saveNickname(name) {
   writeLocal(LOCAL_NAME, name);
 }
 
+export function loadShipId(fallback = 'wachboot') {
+  return readLocal(LOCAL_SHIP, fallback) || fallback;
+}
+
+export function saveShipId(id) {
+  writeLocal(LOCAL_SHIP, id);
+}
+
 export function sanitizeName(raw) {
   const name = String(raw ?? '')
     .trim()
@@ -48,34 +53,50 @@ export function sanitizeName(raw) {
   return name || 'ANON';
 }
 
-/** Gespeicherte Fahrten, bereinigt und absteigend sortiert. */
 function readScores() {
   const raw = readLocal(LOCAL_SCORES, []);
   if (!Array.isArray(raw)) return [];
   return raw
     .filter((e) => e && Number.isFinite(e.score))
-    .map((e) => ({ name: sanitizeName(e.name), score: Math.floor(e.score), ts: Number(e.ts) || 0 }))
+    .map((e) => ({
+      name: sanitizeName(e.name),
+      score: Math.floor(e.score),
+      ts: Number(e.ts) || 0,
+      ship: typeof e.ship === 'string' ? e.ship : null,
+      time: typeof e.time === 'string' ? e.time : null,
+      level: Number.isFinite(e.level) ? e.level : null,
+    }))
     .sort((a, b) => b.score - a.score);
 }
 
-/** Die besten zehn Fahrten auf diesem Gerät. */
 export function loadLeaderboard() {
   return readScores().slice(0, TOP_N);
 }
 
-/**
- * Trägt eine beendete Fahrt in die lokale Bestenliste ein.
- * Gibt die besten zehn zurück, dazu den Platz dieser Fahrt (1-basiert) und
- * ihren Zeitstempel, über den die Oberfläche die Zeile hervorheben kann.
- */
-export function recordScore(name, score) {
+/** Beste Punktzahl je Schiff auf diesem Gerät. */
+export function loadShipRecords() {
+  const best = Object.create(null);
+  for (const e of readScores()) {
+    if (!e.ship) continue;
+    if (!(e.ship in best) || e.score > best[e.ship]) best[e.ship] = e.score;
+  }
+  return best;
+}
+
+export function recordScore(name, score, meta = {}) {
   const value = Math.floor(score);
   if (!Number.isFinite(value) || value < 0) {
     return { entries: loadLeaderboard(), rank: null, ts: null };
   }
 
-  const entry = { name: sanitizeName(name), score: value, ts: Date.now() };
-  // Bei Gleichstand steht die ältere Fahrt vorn.
+  const entry = {
+    name: sanitizeName(name),
+    score: value,
+    ts: Date.now(),
+    ship: meta.ship ?? null,
+    time: meta.time ?? null,
+    level: meta.level ?? null,
+  };
   const scores = [...readScores(), entry].sort((a, b) => b.score - a.score || a.ts - b.ts);
   const rank = scores.indexOf(entry) + 1;
   writeLocal(LOCAL_SCORES, scores.slice(0, KEEP_ENTRIES));

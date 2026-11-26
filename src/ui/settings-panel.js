@@ -5,7 +5,9 @@
  * Abschaltmöglichkeit erreichbar ist, BEVOR der erste Blitz ausgelöst hat.
  */
 
-import { settings, SETTING_LABELS, toggleSetting, onSettingChange } from '../core/settings.js';
+import {
+  settings, SETTING_LABELS, toggleSetting, onSettingChange, volumeLabel,
+} from '../core/settings.js';
 import { sfxUiTick } from '../audio/sfx.js';
 
 const containers = [];
@@ -13,7 +15,13 @@ const containers = [];
 function paint() {
   for (const root of containers) {
     for (const btn of root.querySelectorAll('[data-setting]')) {
-      const on = settings[btn.dataset.setting];
+      const key = btn.dataset.setting;
+      if (key === 'volume') {
+        btn.setAttribute('aria-pressed', String(settings.sound));
+        btn.querySelector('.toggle-state').textContent = volumeLabel(settings.volume);
+        continue;
+      }
+      const on = !!settings[key];
       btn.setAttribute('aria-pressed', String(on));
       btn.querySelector('.toggle-state').textContent = on ? 'an' : 'aus';
     }
@@ -34,8 +42,6 @@ export function initSettingsPanel(selector) {
       const btn = e.target.closest('[data-setting]');
       if (!btn) return;
       toggleSetting(btn.dataset.setting);
-      // Bewusst nach dem Umschalten: Wer den Ton einschaltet, hört sofort,
-      // dass es gewirkt hat.
       sfxUiTick();
       paint();
     });
